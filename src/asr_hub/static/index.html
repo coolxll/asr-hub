@@ -675,8 +675,8 @@
               <input id="cfgKokoroVoice" type="text" placeholder="zf_xiaobei" />
             </div>
             <div>
-              <label for="cfgKokoroLang">语言代码 (lang)</label>
-              <input id="cfgKokoroLang" type="text" placeholder="cmn" />
+              <label for="cfgKokoroLang">语言代码 (lang，留空按音色自动推断)</label>
+              <input id="cfgKokoroLang" type="text" placeholder="留空自动推断 (cmn / en-us)" />
             </div>
           </div>
         </div>
@@ -898,7 +898,7 @@
       chip.className = "chip" + (p.available ? "" : " disabled");
       const checked = p.available && p.enabled ? "checked" : "";
       const disabled = p.available ? "" : "disabled";
-      chip.innerHTML = `<input type="checkbox" value="${p.name}" ${checked} ${disabled} /> ${escapeHtml(p.label)}`;
+      chip.innerHTML = `<input type="checkbox" value="${escapeHtml(p.name)}" ${checked} ${disabled} /> ${escapeHtml(p.label)}`;
       if (!p.available && p.unavailable_reason) {
         chip.title = p.unavailable_reason;
       }
@@ -994,10 +994,10 @@
       const active = item.id === state.currentJobId ? " active" : "";
       const dur = item.duration_seconds ? `${Number(item.duration_seconds).toFixed(1)}s` : "";
       return `
-        <div class="history-item${active}" data-id="${item.id}">
+        <div class="history-item${active}" data-id="${escapeHtml(item.id)}">
           <div class="history-item-head">
             <div class="history-title" title="${escapeHtml(item.filename || item.id)}">${escapeHtml(item.filename || "未命名音频")}</div>
-            <button class="icon-btn del-history-btn" data-id="${item.id}" title="删除">✕</button>
+            <button class="icon-btn del-history-btn" data-id="${escapeHtml(item.id)}" title="删除">✕</button>
           </div>
           <div class="history-meta">
             ${statusBadgeHtml(item.status)}
@@ -1851,7 +1851,7 @@
     $("cfgKokoroModel").value = kokoroTts.model_path || "";
     $("cfgKokoroVoices").value = kokoroTts.voices_path || "";
     $("cfgKokoroVoice").value = kokoroTts.default_voice || "zf_xiaobei";
-    $("cfgKokoroLang").value = kokoroTts.lang || "cmn";
+    $("cfgKokoroLang").value = kokoroTts.lang || "";
 
     const minimaxTts = (cfg.tts && cfg.tts.minimax) || {};
     $("cfgMinimaxTtsEnabled").checked = !!minimaxTts.enabled;
@@ -1884,8 +1884,8 @@
         <div style="padding: 6px 0; border-bottom: 1px solid var(--border);">
           <div class="row" style="justify-content: space-between;">
             <label style="margin:0; color:var(--text); font-size:0.88rem;">
-              <input type="checkbox" class="cfg-prov" value="${p.name}" ${checked} /> ${escapeHtml(p.label)}
-              <span class="badge">${p.kind}</span>
+              <input type="checkbox" class="cfg-prov" value="${escapeHtml(p.name)}" ${checked} /> ${escapeHtml(p.label)}
+              <span class="badge">${escapeHtml(p.kind)}</span>
             </label>
             ${status}
           </div>
@@ -1974,7 +1974,7 @@
           model_path: $("cfgKokoroModel").value.trim(),
           voices_path: $("cfgKokoroVoices").value.trim(),
           default_voice: $("cfgKokoroVoice").value.trim() || "zf_xiaobei",
-          lang: $("cfgKokoroLang").value.trim() || "cmn",
+          lang: $("cfgKokoroLang").value.trim(),
         },
         minimax: {
           enabled: $("cfgMinimaxTtsEnabled").checked,

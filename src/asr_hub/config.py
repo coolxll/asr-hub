@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -33,9 +34,12 @@ def is_masked(value: str | None) -> bool:
     return bool(value) and MASK_MARKER in value
 
 
+_SAFE_ENDPOINT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
 def normalize_openai_endpoint_slug(raw_name: str) -> str:
-    """Normalize an OpenAI-compatible extra endpoint slug (strip whitespace and optional prefix)."""
-    slug = (raw_name or "").strip()
+    """Normalize an OpenAI-compatible extra endpoint slug (strip whitespace, lowercase, strip prefix)."""
+    slug = (raw_name or "").strip().lower()
     if slug.startswith("openai_compat:"):
         slug = slug.split(":", 1)[1].strip()
     return slug
@@ -123,6 +127,19 @@ class OpenAIASREndpointConfig(BaseModel):
             return value.strip()
         return uuid.uuid4().hex[:12]
 
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        slug = normalize_openai_endpoint_slug(value)
+        if not slug:
+            raise ValueError("OpenAI-compat extra endpoint name must not be empty.")
+        if not _SAFE_ENDPOINT_SLUG_RE.fullmatch(slug):
+            raise ValueError(
+                f"Invalid OpenAI-compat extra endpoint slug '{slug}': "
+                "must match ^[a-z0-9][a-z0-9._-]{0,63}$."
+            )
+        return slug
+
 
 class OpenAIASRConfig(BaseModel):
     enabled: bool = False
@@ -136,16 +153,26 @@ class OpenAIASRConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_unique_extra_endpoints(self) -> OpenAIASRConfig:
-        seen: set[str] = set()
+        seen_slugs: set[str] = set()
+        seen_ids: set[str] = set()
         for ep in self.extra_endpoints:
+            if ep.id in seen_ids:
+                raise ValueError(f"Duplicate OpenAI-compat extra endpoint id '{ep.id}'.")
+            seen_ids.add(ep.id)
+
             slug = normalize_openai_endpoint_slug(ep.name)
             if not slug:
                 raise ValueError("OpenAI-compat extra endpoint name must not be empty.")
-            if slug in seen:
+            if not _SAFE_ENDPOINT_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"Invalid OpenAI-compat extra endpoint slug '{slug}': "
+                    "must match ^[a-z0-9][a-z0-9._-]{0,63}$."
+                )
+            if slug in seen_slugs:
                 raise ValueError(
                     f"Duplicate OpenAI-compat extra endpoint slug '{slug}' (provider 'openai_compat:{slug}')."
                 )
-            seen.add(slug)
+            seen_slugs.add(slug)
         return self
 
 
@@ -249,7 +276,7 @@ class LocalKokoroTTSConfig(BaseModel):
     model_path: str = ""
     voices_path: str = ""
     default_voice: str = "zf_xiaobei"
-    lang: str = "cmn"
+    lang: str = ""
     speed: float = 1.0
 
 

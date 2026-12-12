@@ -400,3 +400,65 @@ def test_duplicate_or_empty_extra_endpoint_slugs_rejected() -> None:
                 OpenAIASREndpointConfig(name="openai_compat:", base_url="https://api.groq.com/openai/v1"),
             ]
         )
+
+
+def test_extra_endpoint_safe_slug_unique_id_and_llm_omitted_key_compat(tmp_path: Path) -> None:
+    # Unsafe slug characters rejected
+    for bad_slug in (
+        'groq"><script>alert(1)</script>',
+        "groq<img",
+        "groq/v1",
+        "groq space",
+        "-leading-dash",
+        "a" * 65,
+    ):
+        with pytest.raises(ValueError, match="Invalid OpenAI-compat extra endpoint slug"):
+            OpenAIASREndpointConfig(name=bad_slug, base_url="https://api.groq.com/openai/v1")
+
+    # Safe slugs normalized and accepted
+    ep_norm = OpenAIASREndpointConfig(
+        name="openai_compat:Groq_v1.2-beta",
+        base_url="https://api.groq.com/openai/v1",
+    )
+    assert ep_norm.name == "groq_v1.2-beta"
+
+    # Duplicate extra-endpoint IDs rejected
+    with pytest.raises(ValueError, match="Duplicate OpenAI-compat extra endpoint id"):
+        OpenAIASRConfig(
+            extra_endpoints=[
+                OpenAIASREndpointConfig(
+                    id="dup-id-1", name="groq", base_url="https://api.groq.com/openai/v1"
+                ),
+                OpenAIASREndpointConfig(
+                    id="dup-id-1", name="siliconflow", base_url="https://api.siliconflow.cn/v1"
+                ),
+            ]
+        )
+
+    # Kokoro default lang is empty string (auto-detect from voice prefix)
+    assert LocalKokoroTTSConfig().lang == ""
+
+    # F5Relay compatibility: PUT/update omitting llm.api_key preserves existing secret
+    mgr = ConfigManager(
+        config=AppConfig(
+            llm=LLMConfig(
+                enabled=True,
+                base_url="https://api.openai.com/v1",
+                api_key="sk-keepf5relay9999",
+                model="gpt-4o-mini",
+            )
+        ),
+        config_path=tmp_path / "config.json",
+    )
+    mgr.update(
+        {
+            "llm": {
+                "enabled": True,
+                "base_url": "https://api.openai.com/v1",
+                "model": "gpt-4.1-mini",
+            }
+        },
+        persist=False,
+    )
+    assert mgr.config.llm.api_key == "sk-keepf5relay9999"
+    assert mgr.config.llm.model == "gpt-4.1-mini"

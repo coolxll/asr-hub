@@ -470,3 +470,55 @@ def test_config_api_extra_endpoint_security_and_validation(tmp_path: Path) -> No
     assert "openai_compat:groq_fast" in by_name
     assert by_name["openai_compat:groq_fast"]["available"] is True
     assert "openai_compat:groq" not in by_name
+
+    # Unsafe XSS slug returns HTTP 400
+    r_xss = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "extra_endpoints": [
+                    {
+                        "name": 'groq"><img src=x onerror=alert(1)>',
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_badslug1234",
+                    }
+                ]
+            }
+        },
+    )
+    assert r_xss.status_code == 400
+    assert "Invalid OpenAI-compat extra endpoint slug" in r_xss.json()["detail"]
+
+    # Duplicate extra-endpoint IDs return HTTP 400
+    r_dup_id = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "extra_endpoints": [
+                    {
+                        "id": "same-id-42",
+                        "name": "groq_one",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_one1234",
+                    },
+                    {
+                        "id": "same-id-42",
+                        "name": "groq_two",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_two5678",
+                    },
+                ]
+            }
+        },
+    )
+    assert r_dup_id.status_code == 400
+    assert "Duplicate OpenAI-compat extra endpoint id" in r_dup_id.json()["detail"]
+
+    # F5Relay compatibility: PUT /api/config omitting blank llm.api_key preserves existing key
+    r_llm_omit = client.put(
+        "/api/config",
+        json={"llm": {"enabled": True, "model": "gpt-4.1-mini"}},
+    )
+    assert r_llm_omit.status_code == 200
+    assert r_llm_omit.json()["llm"]["model"] == "gpt-4.1-mini"
+    assert r_llm_omit.json()["llm"]["api_key"] == "sk-***1234"

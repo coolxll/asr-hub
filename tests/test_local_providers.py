@@ -585,3 +585,22 @@ def test_local_mlx_audio_generate_transcription_fallback_isolates_output_path(
     assert not Path(f"{captured['output_path']}.txt").exists()
     assert not Path(captured["audio"]).exists()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_local_mlx_empty_pcm_short_circuits_before_backend_or_temp_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_mlx_specs(monkeypatch, has_whisper=True, has_audio=False)
+    provider = LocalMLXProvider(LocalMLXConfig(enabled=True, backend="mlx_whisper"))
+    monkeypatch.setattr(provider, "_is_apple_silicon", lambda: True)
+
+    def _forbidden_transcribe(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Backend should not be invoked for empty pcm_bytes")
+
+    monkeypatch.setattr(provider, "_transcribe_mlx_whisper", _forbidden_transcribe)
+    monkeypatch.setattr(provider, "_transcribe_mlx_audio", _forbidden_transcribe)
+
+    res = provider.transcribe(b"", sample_rate=16000)
+    assert res.text == ""
+    assert res.provider == "local_mlx"
+    assert res.latency_ms == 0

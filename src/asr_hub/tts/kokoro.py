@@ -147,6 +147,15 @@ _VOICE_PREFIX_LANG: dict[str, str] = {
     "bm_": "en-gb",
     "jf_": "ja",
     "jm_": "ja",
+    "ef_": "es",
+    "em_": "es",
+    "ff_": "fr-fr",
+    "hf_": "hi",
+    "hm_": "hi",
+    "if_": "it",
+    "im_": "it",
+    "pf_": "pt-br",
+    "pm_": "pt-br",
 }
 
 _CHINESE_LANGS: set[str] = {"cmn", "zh", "zh-cn", "zh_cn", "z"}
@@ -157,14 +166,18 @@ def _is_chinese_lang(lang: str) -> bool:
     return (lang or "").strip().lower() in _CHINESE_LANGS
 
 
-def _supports_is_phonemes(create_fn: Any) -> bool:
+def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
     try:
-        sig = inspect.signature(create_fn)
+        sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return False
-    if "is_phonemes" in sig.parameters:
+    if kwarg_name in sig.parameters:
         return True
     return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _supports_is_phonemes(create_fn: Any) -> bool:
+    return _supports_kwarg(create_fn, "is_phonemes")
 
 
 def _float_samples_to_wav(samples: Any, sample_rate: int) -> bytes:
@@ -210,11 +223,13 @@ def _infer_voice_meta(voice_id: str, provider_name: str) -> TTSVoice:
 
 
 def _infer_lang(voice_id: str, configured_lang: str) -> str:
+    prefix = (voice_id or "").strip()[:3].lower()
+    if prefix in _VOICE_PREFIX_LANG:
+        return _VOICE_PREFIX_LANG[prefix]
     cleaned = (configured_lang or "").strip()
     if cleaned:
         return cleaned
-    prefix = voice_id[:3].lower()
-    return _VOICE_PREFIX_LANG.get(prefix, "cmn")
+    return "cmn"
 
 
 class LocalKokoroTTSProvider(BaseTTSProvider):
@@ -227,7 +242,7 @@ class LocalKokoroTTSProvider(BaseTTSProvider):
     def __init__(self, config: LocalKokoroTTSConfig) -> None:
         self.config = config
         self._kokoro: Any = None
-        self._model_key: tuple[str, str] | None = None
+        self._model_key: tuple[str, str, str] | None = None
         self._zh_g2p: Any = None
         self._lock = threading.Lock()
 
@@ -259,17 +274,37 @@ class LocalKokoroTTSProvider(BaseTTSProvider):
             )
         return True, None
 
+    def _is_v11_zh_model(self) -> bool:
+        model_lower = (self.config.model_path or "").lower()
+        voices_lower = (self.config.voices_path or "").lower()
+        return "v1.1" in model_lower or "v1.1" in voices_lower
+
+    def _resolve_vocab_config(self, model_path: Path) -> Path | None:
+        if not self._is_v11_zh_model():
+            return None
+        candidate = model_path.parent / "config.json"
+        return candidate if candidate.is_file() else None
+
     def _get_kokoro(self) -> Any:
         with self._lock:
             model_path, voices_path = self._resolve_paths()
             if not model_path or not voices_path:
                 raise RuntimeError("Kokoro ONNX model_path or voices_path file not found")
-            key = (str(model_path), str(voices_path))
+            vocab_path = self._resolve_vocab_config(model_path)
+            vocab_str = str(vocab_path) if vocab_path is not None else ""
+            key = (str(model_path), str(voices_path), vocab_str)
             if self._kokoro is not None and self._model_key == key:
                 return self._kokoro
             from kokoro_onnx import Kokoro  # type: ignore[import-not-found]
 
-            self._kokoro = Kokoro(str(model_path), str(voices_path))
+            if vocab_path is not None and _supports_kwarg(Kokoro, "vocab_config"):
+                self._kokoro = Kokoro(
+                    str(model_path),
+                    str(voices_path),
+                    vocab_config=str(vocab_path),
+                )
+            else:
+                self._kokoro = Kokoro(str(model_path), str(voices_path))
             self._model_key = key
             return self._kokoro
 
@@ -308,9 +343,7 @@ class LocalKokoroTTSProvider(BaseTTSProvider):
     def _is_v11_zh_resource(self, voice_id: str) -> bool:
         if _V11_ZH_VOICE_RE.match(voice_id.strip()):
             return True
-        model_lower = (self.config.model_path or "").lower()
-        voices_lower = (self.config.voices_path or "").lower()
-        return "v1.1" in model_lower or "v1.1" in voices_lower
+        return self._is_v11_zh_model()
 
     @staticmethod
     def _get_loaded_voice_ids(kokoro: Any) -> list[str]:
@@ -399,18 +432,16 @@ class LocalKokoroTTSProvider(BaseTTSProvider):
         chosen_voice = self._resolve_voice_sync(kokoro, explicit_voice)
         lang = _infer_lang(chosen_voice, self.config.lang)
 
-        use_zh_g2p = _is_chinese_lang(lang) or chosen_voice.lower().startswith(("zf_", "zm_"))
-        is_v11_zh = use_zh_g2p and self._is_v11_zh_resource(chosen_voice)
-        if use_zh_g2p:
+        is_v11_zh = _is_chinese_lang(lang) and self._is_v11_zh_resource(chosen_voice)
+        if is_v11_zh:
             g2p = self._get_zh_g2p()
             if g2p is None:
-                if is_v11_zh:
-                    raise RuntimeError(
-                        "Kokoro v1.1 Chinese synthesis requires 'misaki' Chinese G2P "
-                        "(misaki[zh] / misaki-fork[zh]). "
-                        f"Install with: {self.install_hint}"
-                    )
-            elif _supports_is_phonemes(kokoro.create):
+                raise RuntimeError(
+                    "Kokoro v1.1 Chinese synthesis requires 'misaki' Chinese G2P "
+                    "(misaki[zh] / misaki-fork[zh]). "
+                    f"Install with: {self.install_hint}"
+                )
+            if _supports_is_phonemes(kokoro.create):
                 phonemes = self._phonemize_zh(text, g2p=g2p)
                 if phonemes:
                     samples, sample_rate = kokoro.create(

@@ -278,6 +278,8 @@ class LocalMLXProvider(BaseASRProvider):
         ok, reason = self.is_available()
         if not ok:
             raise RuntimeError(reason or "local_mlx is unavailable")
+        if not pcm_bytes:
+            return ASRResult(text="", provider=self.name, latency_ms=0)
 
         backend, reason = self._resolve_backend()
         if not backend:

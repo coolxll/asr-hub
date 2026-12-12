@@ -56,7 +56,18 @@ def _normalize_listen_url(base_url: str, *, websocket: bool) -> str:
     raw = (base_url or DEFAULT_DEEPGRAM_BASE_URL).strip()
     if not raw:
         raw = DEFAULT_DEEPGRAM_BASE_URL
-    parts = urllib.parse.urlsplit(raw)
+    if "://" in raw:
+        parts = urllib.parse.urlsplit(raw)
+    elif raw.startswith("//"):
+        parts = urllib.parse.urlsplit(f"https:{raw}")
+    elif raw.startswith("/"):
+        raise ValueError(f"Invalid Deepgram base_url (missing host): {base_url!r}")
+    else:
+        parts = urllib.parse.urlsplit(f"https://{raw}")
+
+    if not parts.netloc or not parts.hostname:
+        raise ValueError(f"Invalid Deepgram base_url (missing host): {base_url!r}")
+
     scheme = parts.scheme.lower()
     if websocket:
         if scheme == "https":

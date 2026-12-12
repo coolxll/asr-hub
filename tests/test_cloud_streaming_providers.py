@@ -468,6 +468,27 @@ class TestDeepgramProvider:
         p_ready = DeepgramProvider(DeepgramASRConfig(enabled=True, api_key="test-dg"))
         assert p_ready.is_available() == (True, None)
 
+    def test_normalize_listen_url_handles_schemeless_and_rejects_empty_host(self) -> None:
+        assert (
+            deepgram_mod._normalize_listen_url("api.deepgram.com", websocket=False)
+            == "https://api.deepgram.com/v1/listen"
+        )
+        assert (
+            deepgram_mod._normalize_listen_url("api.deepgram.com", websocket=True)
+            == "wss://api.deepgram.com/v1/listen"
+        )
+        assert (
+            deepgram_mod._normalize_listen_url("localhost:8080/custom", websocket=False)
+            == "https://localhost:8080/custom/v1/listen"
+        )
+        assert (
+            deepgram_mod._normalize_listen_url("localhost:8080/v1", websocket=True)
+            == "wss://localhost:8080/v1/listen"
+        )
+        for bad_url in ("https://", "wss://", "/v1/listen", "https://:8080"):
+            with pytest.raises(ValueError, match="missing host"):
+                deepgram_mod._normalize_listen_url(bad_url, websocket=False)
+
     def test_batch_transcribe_with_keyterms_and_headers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

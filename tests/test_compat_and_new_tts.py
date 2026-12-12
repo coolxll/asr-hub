@@ -23,7 +23,13 @@ from asr_hub.config import (
     VolcengineTTSConfig,
 )
 from asr_hub.providers.openai_compat import OpenAICompatASRProvider
-from asr_hub.tts.kokoro import KOKORO_PRESET_VOICES, LocalKokoroTTSProvider
+from asr_hub.tts.kokoro import (
+    KOKORO_PRESET_VOICES,
+    LocalKokoroTTSProvider,
+    _VOICE_PREFIX_LANG,
+    _VOICE_PREFIX_META,
+    _infer_lang,
+)
 from asr_hub.tts.minimax import MINIMAX_TTS_VOICES, MiniMaxTTSProvider
 from asr_hub.tts.volcengine import VOLCENGINE_TTS_VOICES, VolcengineTTSProvider
 
@@ -406,6 +412,161 @@ def test_local_kokoro_tts_v11_zh_voice_fallback_validation_and_g2p(
     assert calls[-1]["text"] == "Hello world"
     assert calls[-1]["is_phonemes"] is False
     assert calls[-1]["lang"] == "en-us"
+
+
+def test_local_kokoro_v10_skips_v11_g2p_v11_passes_vocab_config_and_voice_prefix_lang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Prefix coverage alignment and default config lang=""
+    assert set(_VOICE_PREFIX_LANG.keys()) == set(_VOICE_PREFIX_META.keys())
+    assert LocalKokoroTTSConfig().lang == ""
+    assert _infer_lang("af_heart", "cmn") == "en-us"
+    assert _infer_lang("bf_emma", "cmn") == "en-gb"
+    assert _infer_lang("ff_siwis", "cmn") == "fr-fr"
+    assert _infer_lang("pf_dora", "cmn") == "pt-br"
+    assert _infer_lang("custom_voice", "ja") == "ja"
+    assert _infer_lang("custom_voice", "") == "cmn"
+
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "kokoro_onnx":
+            return object()
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+
+    # 1. Kokoro v1.0 with misaki installed MUST NOT call ZHG2P(version="1.1") or pass is_phonemes=True,
+    #    and MUST NOT pass sibling config.json as vocab_config.
+    v10_dir = tmp_path / "v10"
+    v10_dir.mkdir()
+    v10_model = v10_dir / "kokoro-v1.0.onnx"
+    v10_voices = v10_dir / "voices-v1.0.bin"
+    (v10_dir / "config.json").write_text('{"unrelated": true}', encoding="utf-8")
+    v10_model.write_bytes(b"fake-v10-onnx")
+    v10_voices.write_bytes(b"fake-v10-voices")
+
+    init_calls: list[dict[str, Any]] = []
+    create_calls: list[dict[str, Any]] = []
+    g2p_calls: list[tuple[str, str | None]] = []
+
+    class FakeKokoroWithVocab:
+        def __init__(
+            self, m_path: str, v_path: str, vocab_config: str | None = None
+        ) -> None:
+            init_calls.append(
+                {"model": m_path, "voices": v_path, "vocab_config": vocab_config}
+            )
+
+        def get_voices(self) -> list[str]:
+            return ["zf_xiaobei", "af_heart", "bf_emma", "zf_001"]
+
+        def create(
+            self,
+            text: str,
+            voice: str,
+            speed: float = 1.0,
+            lang: str = "en-us",
+            is_phonemes: bool = False,
+        ) -> tuple[list[float], int]:
+            create_calls.append(
+                {
+                    "text": text,
+                    "voice": voice,
+                    "speed": speed,
+                    "lang": lang,
+                    "is_phonemes": is_phonemes,
+                }
+            )
+            return [0.0, 0.25, -0.25, 0.0], 24000
+
+    class FakeZHG2P:
+        def __init__(self, version: str | None = None) -> None:
+            self.version = version
+
+        def __call__(self, text: str) -> tuple[str, list[Any]]:
+            g2p_calls.append((text, self.version))
+            return "ni3 xau3", []
+
+    fake_kokoro_mod = types.ModuleType("kokoro_onnx")
+    fake_kokoro_mod.Kokoro = FakeKokoroWithVocab  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_kokoro_mod)
+
+    fake_misaki = types.ModuleType("misaki")
+    fake_misaki_zh = types.ModuleType("misaki.zh")
+    fake_misaki_zh.ZHG2P = FakeZHG2P  # type: ignore[attr-defined]
+    fake_misaki.zh = fake_misaki_zh  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "misaki", fake_misaki)
+    monkeypatch.setitem(sys.modules, "misaki.zh", fake_misaki_zh)
+
+    prov_v10 = LocalKokoroTTSProvider(
+        LocalKokoroTTSConfig(
+            enabled=True,
+            model_path=str(v10_model),
+            voices_path=str(v10_voices),
+            default_voice="zf_xiaobei",
+            lang="cmn",
+        )
+    )
+    res_v10 = asyncio.run(prov_v10.synthesize("你好", voice="zf_xiaobei", response_format="wav"))
+    assert res_v10.voice == "zf_xiaobei"
+    assert init_calls[-1]["vocab_config"] is None
+    assert g2p_calls == []
+    assert create_calls[-1]["text"] == "你好"
+    assert create_calls[-1]["lang"] == "cmn"
+    assert create_calls[-1]["is_phonemes"] is False
+
+    # 2. English voice (af_heart / bf_emma) with config.lang="cmn" resolves en-us/en-gb
+    #    and does NOT invoke Chinese G2P or fail when misaki is missing.
+    monkeypatch.setitem(sys.modules, "misaki", None)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "misaki.zh", None)  # type: ignore[arg-type]
+    res_en_us = asyncio.run(prov_v10.synthesize("Hello there", voice="af_heart", response_format="wav"))
+    assert res_en_us.voice == "af_heart"
+    assert create_calls[-1]["text"] == "Hello there"
+    assert create_calls[-1]["lang"] == "en-us"
+    assert create_calls[-1]["is_phonemes"] is False
+
+    res_en_gb = asyncio.run(prov_v10.synthesize("Cheerio", voice="bf_emma", response_format="wav"))
+    assert res_en_gb.voice == "bf_emma"
+    assert create_calls[-1]["lang"] == "en-gb"
+    assert create_calls[-1]["is_phonemes"] is False
+
+    # 3. Kokoro v1.1-zh with sibling config.json passes vocab_config, uses ZHG2P(version="1.1") + is_phonemes=True,
+    #    and still handles English af_heart without misaki.
+    v11_dir = tmp_path / "v11"
+    v11_dir.mkdir()
+    v11_model = v11_dir / "kokoro-v1.1-zh.onnx"
+    v11_voices = v11_dir / "voices-v1.1-zh.bin"
+    v11_vocab = v11_dir / "config.json"
+    v11_model.write_bytes(b"fake-v11-onnx")
+    v11_voices.write_bytes(b"fake-v11-voices")
+    v11_vocab.write_text('{"vocab": {}}', encoding="utf-8")
+
+    prov_v11 = LocalKokoroTTSProvider(
+        LocalKokoroTTSConfig(
+            enabled=True,
+            model_path=str(v11_model),
+            voices_path=str(v11_voices),
+            default_voice="zf_001",
+            lang="cmn",
+        )
+    )
+    # English voice on v1.1-zh without misaki still succeeds with lang="en-us"
+    res_v11_en = asyncio.run(prov_v11.synthesize("Hello", voice="af_heart", response_format="wav"))
+    assert res_v11_en.voice == "af_heart"
+    assert init_calls[-1]["vocab_config"] == str(v11_vocab)
+    assert prov_v11._model_key == (str(v11_model), str(v11_voices), str(v11_vocab))
+    assert create_calls[-1]["lang"] == "en-us"
+    assert create_calls[-1]["is_phonemes"] is False
+
+    # Chinese voice on v1.1-zh with misaki uses ZHG2P(version="1.1") + is_phonemes=True
+    monkeypatch.setitem(sys.modules, "misaki", fake_misaki)
+    monkeypatch.setitem(sys.modules, "misaki.zh", fake_misaki_zh)
+    res_v11_zh = asyncio.run(prov_v11.synthesize("你好", voice="zf_001", response_format="wav"))
+    assert res_v11_zh.voice == "zf_001"
+    assert g2p_calls == [("你好", "1.1")]
+    assert create_calls[-1]["text"] == "ni3 xau3"
+    assert create_calls[-1]["is_phonemes"] is True
 
 
 # ---------------------------------------------------------------------------
