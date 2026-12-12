@@ -1,0 +1,28 @@
+services:
+  asr-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ASR_EXTRAS: ${ASR_EXTRAS:-local-all}
+    image: asr-hub:local
+    container_name: asr-hub
+    restart: unless-stopped
+    ports:
+      - "${ASR_HUB_PORT:-8765}:8765"
+    environment:
+      - ASR_HUB_HOST=0.0.0.0
+      - ASR_HUB_PORT=8765
+      - ASR_HUB_ENABLE_UI=${ASR_HUB_ENABLE_UI:-true}
+      - ASR_HUB_LOCAL_SENSEVOICE__MODEL_DIR=/root/.cache/sensevoice-onnx
+      - ASR_HUB_LOCAL_WHISPER__MODEL=${ASR_HUB_WHISPER_MODEL:-small}
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+      - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+      - MODELSCOPE_CACHE=/root/.cache/modelscope
+      - HF_HOME=/root/.cache/huggingface
+      - HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
+    volumes:
+      - ./data/config:/root/.config/asr-hub
+      - ./data/modelscope:/root/.cache/modelscope
+      - ./data/huggingface:/root/.cache/huggingface
+      - ./data/sensevoice-onnx:/root/.cache/sensevoice-onnx
