@@ -10,7 +10,17 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from asr_hub.config import AppConfig, ConfigManager, LLMConfig
+from asr_hub.config import (
+    AppConfig,
+    ConfigManager,
+    DashScopeASRConfig,
+    DeepgramASRConfig,
+    LLMConfig,
+    LocalMLXConfig,
+    OpenAIASRConfig,
+    OpenAIASREndpointConfig,
+    VolcengineASRConfig,
+)
 from asr_hub.llm.refiner import LLMRefiner, RefineResult
 from asr_hub.providers.base import ASRResult, BaseASRProvider
 from asr_hub.providers.local_funasr import LocalFunASRProvider
@@ -208,3 +218,255 @@ def test_config_api_masks_secrets(tmp_path: Path) -> None:
     assert r2.status_code == 200
     assert r2.json()["llm"]["model"] == "gpt-4o"
     assert r2.json()["llm"]["api_key"] == "sk-***1234"
+
+
+def test_new_asr_providers_listed_and_dynamic_extra_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name: str, *args: object, **kwargs: object) -> object:
+        if name in ("sherpa_onnx", "mlx_whisper", "mlx_audio"):
+            return None
+        return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    client = _build_test_client(tmp_path)
+
+    r = client.get("/api/providers")
+    assert r.status_code == 200
+    by_name = {p["name"]: p for p in r.json()["providers"]}
+    for expected in (
+        "dashscope",
+        "deepgram",
+        "volcengine_asr",
+        "local_sherpa_streaming",
+        "local_mlx",
+    ):
+        assert expected in by_name
+        assert by_name[expected]["available"] is False
+
+    assert by_name["dashscope"]["supports_streaming"] is True
+    assert by_name["deepgram"]["supports_streaming"] is True
+    assert by_name["volcengine_asr"]["supports_streaming"] is True
+    assert by_name["local_sherpa_streaming"]["supports_streaming"] is True
+    assert by_name["local_mlx"]["supports_streaming"] is False
+    assert "local-sensevoice" in (by_name["local_sherpa_streaming"]["install_hint"] or "")
+    assert "local-mlx" in (by_name["local_mlx"]["install_hint"] or "")
+
+    # Add dynamic OpenAI-compat extra endpoints and enable cloud streaming providers via PUT /api/config
+    r_put = client.put(
+        "/api/config",
+        json={
+            "glossary": ["Kubernetes", "错词=>正词"],
+            "dashscope_asr": {"enabled": True, "api_key": "sk-dash12345678"},
+            "deepgram_asr": {"enabled": True, "api_key": "dg-deep12345678"},
+            "volcengine_asr": {
+                "enabled": True,
+                "app_id": "app-1",
+                "access_token": "vt-volc12345678",
+            },
+            "openai_asr": {
+                "enabled": True,
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-oai12345678",
+                "extra_endpoints": [
+                    {
+                        "name": "groq",
+                        "label": "Groq Whisper",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_groq12345678",
+                        "model": "whisper-large-v3-turbo",
+                    },
+                    {
+                        "name": "siliconflow",
+                        "label": "SiliconFlow",
+                        "base_url": "https://api.siliconflow.cn/v1",
+                        "api_key": "sk-sf12345678",
+                        "model": "FunAudioLLM/SenseVoiceSmall",
+                    },
+                ],
+            },
+        },
+    )
+    assert r_put.status_code == 200
+    assert "dash12345678" not in r_put.text
+    assert "groq12345678" not in r_put.text
+
+    r_after = client.get("/api/providers")
+    after_by_name = {p["name"]: p for p in r_after.json()["providers"]}
+    assert after_by_name["dashscope"]["available"] is True
+    assert after_by_name["deepgram"]["available"] is True
+    assert after_by_name["volcengine_asr"]["available"] is True
+    assert after_by_name["openai_compat"]["available"] is True
+    assert after_by_name["openai_compat:groq"]["available"] is True
+    assert after_by_name["openai_compat:groq"]["label"] == "Groq Whisper"
+    assert after_by_name["openai_compat:siliconflow"]["available"] is True
+
+    # Removing an extra endpoint cleanly unregisters it
+    r_remove = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "extra_endpoints": [
+                    {
+                        "name": "groq",
+                        "label": "Groq Updated",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": r_put.json()["openai_asr"]["extra_endpoints"][0]["api_key"],
+                        "model": "whisper-large-v3-turbo",
+                    }
+                ]
+            }
+        },
+    )
+    assert r_remove.status_code == 200
+    r_final = client.get("/api/providers")
+    final_by_name = {p["name"]: p for p in r_final.json()["providers"]}
+    assert "openai_compat:groq" in final_by_name
+    assert final_by_name["openai_compat:groq"]["label"] == "Groq Updated"
+    assert "openai_compat:siliconflow" not in final_by_name
+
+
+def test_registry_glossary_propagation_and_streaming_resolution(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        state_dir=str(tmp_path / "state"),
+        enabled_providers=["dashscope", "deepgram", "volcengine_asr", "openai_compat:groq"],
+        glossary=["QuickLab", "错词=>正词"],
+        dashscope_asr=DashScopeASRConfig(enabled=True, api_key="sk-dash-test"),
+        deepgram_asr=DeepgramASRConfig(enabled=True, api_key="dg-deep-test"),
+        volcengine_asr=VolcengineASRConfig(
+            enabled=True, app_id="app-1", access_token="vt-token-test"
+        ),
+        local_mlx=LocalMLXConfig(enabled=False),
+        openai_asr=OpenAIASRConfig(
+            enabled=True,
+            base_url="https://api.openai.com/v1",
+            api_key="sk-oai-test",
+            extra_endpoints=[
+                OpenAIASREndpointConfig(
+                    name="groq",
+                    label="Groq",
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key="gsk-test",
+                    model="whisper-large-v3-turbo",
+                )
+            ],
+        ),
+    )
+    reg = ProviderRegistry(cfg)
+
+    # Glossary propagated to openai_compat, extra endpoint, local_mlx, local_whisper, and deepgram
+    assert reg.get("openai_compat").glossary_prompt == "QuickLab, 正词"  # type: ignore[attr-defined]
+    assert reg.get("openai_compat:groq").glossary_prompt == "QuickLab, 正词"  # type: ignore[attr-defined]
+    assert reg.get("local_mlx").glossary_prompt == "QuickLab, 正词"  # type: ignore[attr-defined]
+    assert reg.get("deepgram").glossary_terms == ["QuickLab", "正词"]  # type: ignore[attr-defined]
+
+    # Streaming resolution includes all 3 enabled cloud streaming providers and excludes non-streaming groq
+    candidates = reg.resolve_streaming_candidates("auto")
+    assert [p.name for p in candidates] == ["dashscope", "deepgram", "volcengine_asr"]
+    assert [p.name for p in reg.resolve_streaming_candidates("deepgram")] == ["deepgram"]
+    with pytest.raises(ValueError, match="does not support streaming"):
+        reg.resolve_streaming_candidates("openai_compat:groq")
+
+    # sync_config updates glossary across all providers
+    updated_cfg = cfg.model_copy(update={"glossary": ["Kubernetes", "Docker"]})
+    reg.sync_config(updated_cfg)
+    assert reg.get("openai_compat").glossary_prompt == "Kubernetes, Docker"  # type: ignore[attr-defined]
+    assert reg.get("openai_compat:groq").glossary_prompt == "Kubernetes, Docker"  # type: ignore[attr-defined]
+    assert reg.get("local_mlx").glossary_prompt == "Kubernetes, Docker"  # type: ignore[attr-defined]
+    assert reg.get("deepgram").glossary_terms == ["Kubernetes", "Docker"]  # type: ignore[attr-defined]
+
+
+def test_config_api_extra_endpoint_security_and_validation(tmp_path: Path) -> None:
+    client = _build_test_client(tmp_path)
+
+    # Seed primary openai_asr and one extra endpoint
+    r_seed = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "enabled": True,
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-oaisecret1111",
+                "extra_endpoints": [
+                    {
+                        "name": "groq",
+                        "label": "Groq",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_groqsecret2222",
+                        "model": "whisper-large-v3-turbo",
+                    }
+                ],
+            }
+        },
+    )
+    assert r_seed.status_code == 200
+    seed_oai = r_seed.json()["openai_asr"]
+    ep = seed_oai["extra_endpoints"][0]
+    assert ep["id"]
+
+    # F1: Cross-origin base_url change with masked api_key returns HTTP 400
+    r_cross = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "base_url": "https://api.groq.com/openai/v1",
+                "api_key": seed_oai["api_key"],
+            }
+        },
+    )
+    assert r_cross.status_code == 400
+    assert "base_url origin" in r_cross.json()["detail"]
+
+    # F3: Duplicate normalized slugs return HTTP 400
+    r_dup = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "extra_endpoints": [
+                    {
+                        "id": ep["id"],
+                        "name": "groq",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": ep["api_key"],
+                    },
+                    {
+                        "name": "openai_compat:groq",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": "gsk_otherkey3333",
+                    },
+                ]
+            }
+        },
+    )
+    assert r_dup.status_code == 400
+    assert "Duplicate" in r_dup.json()["detail"]
+
+    # F2: Renaming slug while round-tripping id + masked api_key succeeds and re-registers provider cleanly
+    r_rename = client.put(
+        "/api/config",
+        json={
+            "openai_asr": {
+                "extra_endpoints": [
+                    {
+                        "id": ep["id"],
+                        "name": "groq_fast",
+                        "label": "Groq Fast",
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "api_key": ep["api_key"],
+                        "model": "whisper-large-v3-turbo",
+                    }
+                ]
+            }
+        },
+    )
+    assert r_rename.status_code == 200
+    renamed_ep = r_rename.json()["openai_asr"]["extra_endpoints"][0]
+    assert renamed_ep["id"] == ep["id"]
+    assert renamed_ep["api_key"] == ep["api_key"]
+
+    by_name = {p["name"]: p for p in client.get("/api/providers").json()["providers"]}
+    assert "openai_compat:groq_fast" in by_name
+    assert by_name["openai_compat:groq_fast"]["available"] is True
+    assert "openai_compat:groq" not in by_name

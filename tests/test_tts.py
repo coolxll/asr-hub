@@ -417,3 +417,57 @@ async def test_mimo_tts_provider_synthesize_and_availability(
         "audio": {"format": "mp3", "voice": "茉莉"},
     }
 
+
+def test_new_tts_providers_registered_and_sync_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name: str, *args: object, **kwargs: object) -> object:
+        if name == "kokoro_onnx":
+            return None
+        return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    client = _build_tts_client(tmp_path)
+
+    r = client.get("/api/tts/providers")
+    assert r.status_code == 200
+    by_name = {p["name"]: p for p in r.json()["providers"]}
+    assert "local_kokoro_tts" in by_name
+    assert "minimax_tts" in by_name
+    assert "volcengine_tts" in by_name
+    assert by_name["local_kokoro_tts"]["available"] is False
+    assert "local-kokoro" in (by_name["local_kokoro_tts"]["install_hint"] or "")
+    assert by_name["minimax_tts"]["available"] is False
+    assert by_name["volcengine_tts"]["available"] is False
+
+    # Updating config via PUT /api/config syncs minimax & volcengine TTS availability and masks secrets
+    r_put = client.put(
+        "/api/config",
+        json={
+            "tts": {
+                "minimax": {
+                    "enabled": True,
+                    "api_key": "mm-livekey1234",
+                    "group_id": "grp-99",
+                },
+                "volcengine": {
+                    "enabled": True,
+                    "app_id": "volc-app-1",
+                    "access_token": "vt-livekey5678",
+                },
+            }
+        },
+    )
+    assert r_put.status_code == 200
+    put_body = r_put.json()
+    assert put_body["tts"]["minimax"]["api_key"] == "mm***1234"
+    assert put_body["tts"]["volcengine"]["access_token"] == "vt***5678"
+    assert "livekey" not in r_put.text
+
+    r_after = client.get("/api/tts/providers")
+    after_by_name = {p["name"]: p for p in r_after.json()["providers"]}
+    assert after_by_name["minimax_tts"]["available"] is True
+    assert after_by_name["volcengine_tts"]["available"] is True
+

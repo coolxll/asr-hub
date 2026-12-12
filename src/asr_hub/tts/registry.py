@@ -9,9 +9,12 @@ from asr_hub.tts.baidu import BaiduTranslateTTSProvider
 from asr_hub.tts.base import MEDIA_TYPES, BaseTTSProvider, TTSResult, TTSVoice
 from asr_hub.tts.edge import EdgeTTSProvider
 from asr_hub.tts.google import GoogleTranslateTTSProvider
+from asr_hub.tts.kokoro import LocalKokoroTTSProvider
 from asr_hub.tts.local_sherpa import LocalSherpaTTSProvider
 from asr_hub.tts.mimo import MIMO_OPENAI_VOICE_ALIASES, MiMoTTSProvider
+from asr_hub.tts.minimax import MiniMaxTTSProvider
 from asr_hub.tts.openai_compat import OpenAICompatTTSProvider
+from asr_hub.tts.volcengine import VolcengineTTSProvider
 
 OPENAI_VOICE_ALIASES: dict[str, str] = {
     "alloy": "zh-CN-XiaoxiaoNeural",
@@ -45,8 +48,11 @@ class TTSRegistry:
             BaiduTranslateTTSProvider(),
             GoogleTranslateTTSProvider(),
             LocalSherpaTTSProvider(self.config.tts),
+            LocalKokoroTTSProvider(self.config.tts.kokoro),
             OpenAICompatTTSProvider(self.config.tts.openai_compat),
             MiMoTTSProvider(self.config.tts.mimo),
+            MiniMaxTTSProvider(self.config.tts.minimax),
+            VolcengineTTSProvider(self.config.tts.volcengine),
         ]
         for prov in defaults:
             self._providers[prov.name] = prov
@@ -59,12 +65,21 @@ class TTSRegistry:
         sherpa = self._providers.get("local_sherpa_tts")
         if isinstance(sherpa, LocalSherpaTTSProvider):
             sherpa.config = config.tts
+        kokoro = self._providers.get("local_kokoro_tts")
+        if isinstance(kokoro, LocalKokoroTTSProvider):
+            kokoro.config = config.tts.kokoro
         oai = self._providers.get("openai_compat_tts")
         if isinstance(oai, OpenAICompatTTSProvider):
             oai.config = config.tts.openai_compat
         mimo = self._providers.get("mimo_tts")
         if isinstance(mimo, MiMoTTSProvider):
             mimo.config = config.tts.mimo
+        minimax = self._providers.get("minimax_tts")
+        if isinstance(minimax, MiniMaxTTSProvider):
+            minimax.config = config.tts.minimax
+        volc = self._providers.get("volcengine_tts")
+        if isinstance(volc, VolcengineTTSProvider):
+            volc.config = config.tts.volcengine
 
     def register(self, provider: BaseTTSProvider) -> None:
         self._providers[provider.name] = provider

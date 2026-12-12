@@ -8,7 +8,7 @@ import wave
 
 import httpx
 
-from asr_hub.config import OpenAIASRConfig
+from asr_hub.config import OpenAIASRConfig, OpenAIASREndpointConfig
 from asr_hub.providers.base import ASRResult, BaseASRProvider
 
 
@@ -29,15 +29,48 @@ class OpenAICompatASRProvider(BaseASRProvider):
     kind = "remote"
     install_hint: str | None = None
 
-    def __init__(self, config: OpenAIASRConfig) -> None:
+    def __init__(
+        self,
+        config: OpenAIASRConfig | OpenAIASREndpointConfig,
+        name: str = "openai_compat",
+        label: str | None = None,
+        glossary_prompt: str | None = None,
+    ) -> None:
         self.config = config
+        self.name = (name or "openai_compat").strip() or "openai_compat"
+        if label is not None and label.strip():
+            self.label = label.strip()
+        elif isinstance(config, OpenAIASREndpointConfig) and config.label.strip():
+            self.label = config.label.strip()
+        elif self.name != "openai_compat":
+            self.label = f"OpenAI-Compatible ASR ({self.name})"
+        else:
+            self.label = type(self).label
+        self.glossary_prompt = glossary_prompt
 
     def is_available(self) -> tuple[bool, str | None]:
         if not self.config.enabled:
-            return False, "Disabled in config (enable openai_asr and set base_url)"
-        if not self.config.base_url:
-            return False, "Missing openai_asr.base_url"
+            return False, f"Disabled in config (enable {self.name} and set base_url)"
+        if not (self.config.base_url or "").strip():
+            return False, f"Missing base_url for {self.name}"
         return True, None
+
+    @staticmethod
+    def _build_url(base_url: str) -> str:
+        base = base_url.strip().rstrip("/")
+        if base.endswith("/audio/transcriptions"):
+            return base
+        return f"{base}/audio/transcriptions"
+
+    def _build_prompt(self) -> str:
+        parts: list[str] = []
+        cfg_prompt = (getattr(self.config, "prompt", "") or "").strip()
+        if cfg_prompt:
+            parts.append(cfg_prompt)
+        glossary = (self.glossary_prompt or "").strip()
+        if glossary and glossary not in parts:
+            parts.append(glossary)
+        return "\n".join(parts)
 
     def transcribe(
         self,
@@ -50,21 +83,31 @@ class OpenAICompatASRProvider(BaseASRProvider):
             raise RuntimeError(reason or "OpenAI-compatible ASR provider is not configured")
 
         t0 = time.monotonic()
-        base = self.config.base_url.rstrip("/")
-        url = base if base.endswith("/audio/transcriptions") else f"{base}/audio/transcriptions"
-        headers = {}
+        url = self._build_url(self.config.base_url)
+        headers: dict[str, str] = {}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
 
         wav_bytes = _pcm_to_wav(pcm_bytes, sample_rate=sample_rate)
         req_timeout = min(timeout, self.config.timeout_seconds)
 
+        form_data: dict[str, str] = {
+            "model": self.config.model,
+            "response_format": "json",
+        }
+        language = (getattr(self.config, "language", "") or "").strip()
+        if language:
+            form_data["language"] = language
+        prompt = self._build_prompt()
+        if prompt:
+            form_data["prompt"] = prompt
+
         with httpx.Client(timeout=req_timeout) as client:
             resp = client.post(
                 url,
                 headers=headers,
                 files={"file": ("audio.wav", wav_bytes, "audio/wav")},
-                data={"model": self.config.model, "response_format": "json"},
+                data=form_data,
             )
             resp.raise_for_status()
             payload = resp.json()

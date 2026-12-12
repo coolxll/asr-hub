@@ -208,8 +208,24 @@
     .modal-backdrop.open { display: flex; }
     .modal {
       background: var(--panel); border: 1px solid var(--border);
-      border-radius: var(--radius); width: 100%; max-width: 660px;
+      border-radius: var(--radius); width: 100%; max-width: 720px;
       max-height: 88vh; overflow-y: auto; padding: 20px;
+    }
+    .cfg-section {
+      border: 1px solid var(--border); border-radius: 8px;
+      background: var(--panel-2); padding: 10px 12px; margin-bottom: 10px;
+    }
+    .cfg-section summary {
+      cursor: pointer; font-weight: 600; font-size: 0.9rem; color: var(--text);
+      list-style: none; display: flex; justify-content: space-between; align-items: center;
+    }
+    .cfg-section summary::-webkit-details-marker { display: none; }
+    .cfg-section-body { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .preset-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .preset-btn { padding: 4px 10px; font-size: 0.78rem; border-radius: 6px; }
+    .extra-ep-card {
+      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+      background: var(--panel); display: flex; flex-direction: column; gap: 8px;
     }
     .status-line { font-size: 0.85rem; color: var(--muted); min-height: 20px; }
     .error-text { color: var(--err); }
@@ -460,6 +476,258 @@
       <label>可用引擎（勾选加入 Auto 回退链）</label>
       <div id="settingsProviders"></div>
     </div>
+
+    <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;" />
+
+    <details class="cfg-section">
+      <summary>OpenAI-Compatible ASR 端点（OpenAI / Groq / 硅基流动 / 智谱 GLM-ASR）</summary>
+      <div class="cfg-section-body">
+        <div class="preset-bar">
+          <span class="muted" style="font-size:0.78rem;">快速填充默认端点：</span>
+          <button type="button" class="preset-btn oai-preset-btn" data-preset="openai">OpenAI</button>
+          <button type="button" class="preset-btn oai-preset-btn" data-preset="groq">Groq Whisper</button>
+          <button type="button" class="preset-btn oai-preset-btn" data-preset="siliconflow">硅基流动 SenseVoice</button>
+          <button type="button" class="preset-btn oai-preset-btn" data-preset="zhipu">智谱 GLM-ASR</button>
+        </div>
+        <label><input type="checkbox" id="cfgOaiAsrEnabled" /> 启用默认 OpenAI-Compat ASR (<code>openai_compat</code>)</label>
+        <div class="grid-2">
+          <div>
+            <label for="cfgOaiAsrBase">Base URL</label>
+            <input id="cfgOaiAsrBase" type="text" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div>
+            <label for="cfgOaiAsrModel">Model</label>
+            <input id="cfgOaiAsrModel" type="text" placeholder="whisper-1" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="cfgOaiAsrKey">API Key（自动脱敏）</label>
+            <input id="cfgOaiAsrKey" type="password" placeholder="sk-..." />
+          </div>
+          <div>
+            <label for="cfgOaiAsrLang">语言（可选，如 zh / en）</label>
+            <input id="cfgOaiAsrLang" type="text" placeholder="留空自动检测" />
+          </div>
+        </div>
+        <div>
+          <label for="cfgOaiAsrPrompt">Prompt（可选，与词库合并传给端点）</label>
+          <input id="cfgOaiAsrPrompt" type="text" placeholder="留空仅使用词库" />
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+            <span class="muted" style="font-size:0.82rem;">额外多端点（注册为 <code>openai_compat:&lt;slug&gt;</code>）</span>
+            <div class="preset-bar">
+              <button type="button" class="preset-btn oai-add-ep-btn" data-preset="groq">+ Groq</button>
+              <button type="button" class="preset-btn oai-add-ep-btn" data-preset="siliconflow">+ 硅基流动</button>
+              <button type="button" class="preset-btn oai-add-ep-btn" data-preset="zhipu">+ 智谱</button>
+              <button type="button" class="preset-btn oai-add-ep-btn" data-preset="custom">+ 自定义</button>
+            </div>
+          </div>
+          <div id="cfgOaiExtraEndpoints" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="cfg-section">
+      <summary>官方云端流式 ASR（阿里云 DashScope / Deepgram / 火山引擎）</summary>
+      <div class="cfg-section-body">
+        <div>
+          <label><input type="checkbox" id="cfgDashscopeEnabled" /> 启用阿里云百炼 DashScope (<code>dashscope</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgDashscopeKey">API Key（自动脱敏）</label>
+              <input id="cfgDashscopeKey" type="password" placeholder="sk-..." />
+            </div>
+            <div>
+              <label for="cfgDashscopeModel">Model</label>
+              <input id="cfgDashscopeModel" type="text" placeholder="paraformer-realtime-v2" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgDashscopeVocab">热词表 Vocabulary ID（可选）</label>
+              <input id="cfgDashscopeVocab" type="text" placeholder="留空不使用" />
+            </div>
+            <div>
+              <label for="cfgDashscopeLangs">语言提示（逗号分隔）</label>
+              <input id="cfgDashscopeLangs" type="text" placeholder="zh,en" />
+            </div>
+          </div>
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <label><input type="checkbox" id="cfgDeepgramEnabled" /> 启用 Deepgram Nova (<code>deepgram</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgDeepgramKey">API Key（自动脱敏）</label>
+              <input id="cfgDeepgramKey" type="password" placeholder="Token..." />
+            </div>
+            <div>
+              <label for="cfgDeepgramModel">Model</label>
+              <input id="cfgDeepgramModel" type="text" placeholder="nova-3" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgDeepgramLang">Language</label>
+              <input id="cfgDeepgramLang" type="text" placeholder="multi" />
+            </div>
+            <div style="display:flex; align-items:flex-end;">
+              <label style="margin:0;"><input type="checkbox" id="cfgDeepgramSmartFormat" /> Smart Format（智能标点与格式）</label>
+            </div>
+          </div>
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <label><input type="checkbox" id="cfgVolcAsrEnabled" /> 启用火山引擎豆包官方流式 ASR (<code>volcengine_asr</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgVolcAsrAppId">App ID</label>
+              <input id="cfgVolcAsrAppId" type="text" placeholder="App ID" />
+            </div>
+            <div>
+              <label for="cfgVolcAsrToken">Access Token（自动脱敏）</label>
+              <input id="cfgVolcAsrToken" type="password" placeholder="Access Token" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgVolcAsrResource">Resource ID</label>
+              <input id="cfgVolcAsrResource" type="text" placeholder="volc.bigasr.sauc.duration" />
+            </div>
+            <div>
+              <label for="cfgVolcAsrLang">Language（可选）</label>
+              <input id="cfgVolcAsrLang" type="text" placeholder="留空自动" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details class="cfg-section">
+      <summary>本地 ASR 引擎（Sherpa-ONNX 流式 / Apple Silicon MLX）</summary>
+      <div class="cfg-section-body">
+        <div>
+          <label><input type="checkbox" id="cfgSherpaStreamEnabled" /> 启用本地流式 Sherpa-ONNX (<code>local_sherpa_streaming</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgSherpaStreamDir">模型目录 Model Dir</label>
+              <input id="cfgSherpaStreamDir" type="text" placeholder="/path/to/sherpa-streaming-model" />
+            </div>
+            <div>
+              <label for="cfgSherpaStreamType">模型类型</label>
+              <select id="cfgSherpaStreamType">
+                <option value="auto">auto（自动检测）</option>
+                <option value="transducer">transducer (Zipformer)</option>
+                <option value="paraformer">paraformer</option>
+                <option value="zipformer2_ctc">zipformer2_ctc</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <label><input type="checkbox" id="cfgMlxEnabled" /> 启用本地 Apple Silicon MLX (<code>local_mlx</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgMlxBackend">Backend</label>
+              <select id="cfgMlxBackend">
+                <option value="auto">auto</option>
+                <option value="mlx_whisper">mlx_whisper</option>
+                <option value="mlx_audio">mlx_audio</option>
+              </select>
+            </div>
+            <div>
+              <label for="cfgMlxModel">Model</label>
+              <input id="cfgMlxModel" type="text" placeholder="mlx-community/whisper-large-v3-turbo" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgMlxLang">语言（可选）</label>
+              <input id="cfgMlxLang" type="text" placeholder="留空自动" />
+            </div>
+            <div>
+              <label for="cfgMlxPrompt">Initial Prompt（可选）</label>
+              <input id="cfgMlxPrompt" type="text" placeholder="留空自动使用词库" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details class="cfg-section">
+      <summary>新增 TTS 引擎（本地 Kokoro / MiniMax / 火山引擎豆包 TTS）</summary>
+      <div class="cfg-section-body">
+        <div>
+          <label><input type="checkbox" id="cfgKokoroTtsEnabled" /> 启用本地 Kokoro ONNX TTS (<code>local_kokoro_tts</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgKokoroModel">Model Path (.onnx)</label>
+              <input id="cfgKokoroModel" type="text" placeholder="/path/to/kokoro-v1.0.onnx" />
+            </div>
+            <div>
+              <label for="cfgKokoroVoices">Voices Path (.bin)</label>
+              <input id="cfgKokoroVoices" type="text" placeholder="/path/to/voices-v1.0.bin" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgKokoroVoice">默认音色</label>
+              <input id="cfgKokoroVoice" type="text" placeholder="zf_xiaobei" />
+            </div>
+            <div>
+              <label for="cfgKokoroLang">语言代码 (lang)</label>
+              <input id="cfgKokoroLang" type="text" placeholder="cmn" />
+            </div>
+          </div>
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <label><input type="checkbox" id="cfgMinimaxTtsEnabled" /> 启用 MiniMax Speech TTS (<code>minimax_tts</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgMinimaxTtsKey">API Key（自动脱敏）</label>
+              <input id="cfgMinimaxTtsKey" type="password" placeholder="API Key" />
+            </div>
+            <div>
+              <label for="cfgMinimaxTtsGroup">Group ID（可选）</label>
+              <input id="cfgMinimaxTtsGroup" type="text" placeholder="GroupId" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgMinimaxTtsModel">Model</label>
+              <input id="cfgMinimaxTtsModel" type="text" placeholder="speech-02-hd" />
+            </div>
+            <div>
+              <label for="cfgMinimaxTtsVoice">默认音色</label>
+              <input id="cfgMinimaxTtsVoice" type="text" placeholder="male-qn-qingse" />
+            </div>
+          </div>
+        </div>
+        <div style="border-top: 1px dashed var(--border); padding-top: 8px;">
+          <label><input type="checkbox" id="cfgVolcTtsEnabled" /> 启用火山引擎豆包 TTS (<code>volcengine_tts</code>)</label>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgVolcTtsAppId">App ID</label>
+              <input id="cfgVolcTtsAppId" type="text" placeholder="App ID" />
+            </div>
+            <div>
+              <label for="cfgVolcTtsToken">Access Token（自动脱敏）</label>
+              <input id="cfgVolcTtsToken" type="password" placeholder="Access Token" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label for="cfgVolcTtsCluster">Cluster</label>
+              <input id="cfgVolcTtsCluster" type="text" placeholder="volcano_tts" />
+            </div>
+            <div>
+              <label for="cfgVolcTtsVoice">默认音色</label>
+              <input id="cfgVolcTtsVoice" type="text" placeholder="BV001_streaming" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
 
     <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;" />
 
@@ -1322,20 +1590,285 @@
   $("exportVttBtn").addEventListener("click", () => triggerExport("vtt"));
 
   // Settings Modal
+  const OAI_ASR_PRESETS = {
+    openai: {
+      name: "openai",
+      label: "OpenAI Whisper",
+      base_url: "https://api.openai.com/v1",
+      model: "gpt-4o-mini-transcribe",
+    },
+    groq: {
+      name: "groq",
+      label: "Groq Whisper",
+      base_url: "https://api.groq.com/openai/v1",
+      model: "whisper-large-v3-turbo",
+    },
+    siliconflow: {
+      name: "siliconflow",
+      label: "硅基流动 SenseVoice",
+      base_url: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+    },
+    zhipu: {
+      name: "zhipu",
+      label: "智谱 GLM-ASR",
+      base_url: "https://open.bigmodel.cn/api/paas/v4",
+      model: "glm-asr",
+    },
+    custom: {
+      name: "custom",
+      label: "自定义端点",
+      base_url: "",
+      model: "whisper-1",
+    },
+  };
+
+  function normalizeEndpointSlug(raw) {
+    let s = (raw || "").trim();
+    if (s.startsWith("openai_compat:")) {
+      s = s.slice("openai_compat:".length).trim();
+    }
+    return s;
+  }
+
+  function urlOrigin(raw) {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    try {
+      return new URL(trimmed).origin.toLowerCase();
+    } catch (_) {
+      return trimmed.toLowerCase();
+    }
+  }
+
+  function isMaskedSecret(val) {
+    return typeof val === "string" && val.includes("***");
+  }
+
+  function clearMaskedKeyOnOriginChange(baseInput, keyInput) {
+    const savedOrigin = baseInput.dataset.savedOrigin || "";
+    const nextOrigin = urlOrigin(baseInput.value);
+    if (nextOrigin !== savedOrigin && isMaskedSecret(keyInput.value)) {
+      keyInput.value = "";
+      keyInput.placeholder = "已切换端点，请输入新 API Key";
+      $("settingsMsg").classList.remove("error-text");
+      $("settingsMsg").textContent = "已切换端点域名，请重新输入对应的 API Key";
+    }
+  }
+
+  function nextUniqueEndpointSlug(baseSlug) {
+    const root = normalizeEndpointSlug(baseSlug) || "custom";
+    const existing = new Set(
+      Array.from(document.querySelectorAll("#cfgOaiExtraEndpoints .ep-name"))
+        .map(el => normalizeEndpointSlug(el.value))
+        .filter(Boolean)
+    );
+    if (!existing.has(root)) return root;
+    let idx = 2;
+    while (existing.has(`${root}-${idx}`)) idx += 1;
+    return `${root}-${idx}`;
+  }
+
+  function createExtraEndpointRow(ep = {}) {
+    const card = document.createElement("div");
+    card.className = "extra-ep-card";
+    card.dataset.endpointId = ep.id || "";
+    card.dataset.prompt = ep.prompt || "";
+    card.dataset.timeoutSeconds = ep.timeout_seconds != null ? String(ep.timeout_seconds) : "";
+    card.innerHTML = `
+      <div class="row" style="justify-content:space-between;">
+        <label style="margin:0; font-size:0.82rem;"><input type="checkbox" class="ep-enabled" ${ep.enabled !== false ? "checked" : ""} /> 启用</label>
+        <button type="button" class="preset-btn ep-remove-btn">删除</button>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label>标识名 (slug)</label>
+          <input type="text" class="ep-name" value="${escapeHtml(ep.name || "")}" placeholder="groq" />
+        </div>
+        <div>
+          <label>显示名称</label>
+          <input type="text" class="ep-label" value="${escapeHtml(ep.label || "")}" placeholder="Groq Whisper" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label>Base URL</label>
+          <input type="text" class="ep-base" value="${escapeHtml(ep.base_url || "")}" placeholder="https://api.groq.com/openai/v1" />
+        </div>
+        <div>
+          <label>Model</label>
+          <input type="text" class="ep-model" value="${escapeHtml(ep.model || "whisper-1")}" placeholder="whisper-large-v3-turbo" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label>API Key（自动脱敏）</label>
+          <input type="password" class="ep-key" value="${escapeHtml(ep.api_key || "")}" placeholder="sk-..." />
+        </div>
+        <div>
+          <label>语言（可选）</label>
+          <input type="text" class="ep-lang" value="${escapeHtml(ep.language || "")}" placeholder="zh / en" />
+        </div>
+      </div>
+    `;
+    const baseInput = card.querySelector(".ep-base");
+    const keyInput = card.querySelector(".ep-key");
+    baseInput.dataset.savedOrigin = urlOrigin(ep.base_url || "");
+    const onBaseChange = () => clearMaskedKeyOnOriginChange(baseInput, keyInput);
+    baseInput.addEventListener("input", onBaseChange);
+    baseInput.addEventListener("change", onBaseChange);
+    card.querySelector(".ep-remove-btn").addEventListener("click", () => card.remove());
+    return card;
+  }
+
+  function renderExtraEndpoints(list) {
+    const box = $("cfgOaiExtraEndpoints");
+    box.innerHTML = "";
+    (list || []).forEach(ep => box.appendChild(createExtraEndpointRow(ep)));
+  }
+
+  function collectExtraEndpoints() {
+    const cards = Array.from(document.querySelectorAll("#cfgOaiExtraEndpoints .extra-ep-card"));
+    return cards.map(card => {
+      const item = {
+        enabled: card.querySelector(".ep-enabled").checked,
+        name: card.querySelector(".ep-name").value.trim(),
+        label: card.querySelector(".ep-label").value.trim(),
+        base_url: card.querySelector(".ep-base").value.trim(),
+        model: card.querySelector(".ep-model").value.trim() || "whisper-1",
+        api_key: card.querySelector(".ep-key").value.trim(),
+        language: card.querySelector(".ep-lang").value.trim(),
+      };
+      if (card.dataset.endpointId) item.id = card.dataset.endpointId;
+      if (card.dataset.prompt) item.prompt = card.dataset.prompt;
+      if (card.dataset.timeoutSeconds) {
+        const ts = parseFloat(card.dataset.timeoutSeconds);
+        if (!Number.isNaN(ts)) item.timeout_seconds = ts;
+      }
+      return item;
+    }).filter(ep => ep.name);
+  }
+
+  const onPrimaryOaiBaseChange = () => clearMaskedKeyOnOriginChange($("cfgOaiAsrBase"), $("cfgOaiAsrKey"));
+  $("cfgOaiAsrBase").addEventListener("input", onPrimaryOaiBaseChange);
+  $("cfgOaiAsrBase").addEventListener("change", onPrimaryOaiBaseChange);
+
+  const onLlmBaseChange = () => clearMaskedKeyOnOriginChange($("cfgLlmBase"), $("cfgLlmKey"));
+  $("cfgLlmBase").addEventListener("input", onLlmBaseChange);
+  $("cfgLlmBase").addEventListener("change", onLlmBaseChange);
+
+  const onMimoBaseChange = () => clearMaskedKeyOnOriginChange($("cfgMimoTtsBase"), $("cfgMimoTtsKey"));
+  $("cfgMimoTtsBase").addEventListener("input", onMimoBaseChange);
+  $("cfgMimoTtsBase").addEventListener("change", onMimoBaseChange);
+
+  document.querySelectorAll(".oai-preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = OAI_ASR_PRESETS[btn.dataset.preset];
+      if (!p) return;
+      $("cfgOaiAsrEnabled").checked = true;
+      $("cfgOaiAsrBase").value = p.base_url;
+      $("cfgOaiAsrModel").value = p.model;
+      clearMaskedKeyOnOriginChange($("cfgOaiAsrBase"), $("cfgOaiAsrKey"));
+    });
+  });
+
+  document.querySelectorAll(".oai-add-ep-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = OAI_ASR_PRESETS[btn.dataset.preset] || OAI_ASR_PRESETS.custom;
+      const slug = nextUniqueEndpointSlug(p.name);
+      const label = slug === p.name ? p.label : `${p.label} (${slug})`;
+      $("cfgOaiExtraEndpoints").appendChild(
+        createExtraEndpointRow({ ...p, id: "", name: slug, label, enabled: true, api_key: "" })
+      );
+    });
+  });
+
   $("openSettingsBtn").addEventListener("click", async () => {
     const cfg = await fetch("/api/config").then(r => r.json());
     $("cfgLlmEnabled").checked = !!cfg.llm.enabled;
     $("cfgLlmBase").value = cfg.llm.base_url || "";
+    $("cfgLlmBase").dataset.savedOrigin = urlOrigin(cfg.llm.base_url || "");
     $("cfgLlmModel").value = cfg.llm.model || "";
     $("cfgLlmKey").value = cfg.llm.api_key || "";
+    $("cfgLlmKey").placeholder = "sk-...";
+
+    const oaiAsr = cfg.openai_asr || {};
+    $("cfgOaiAsrEnabled").checked = !!oaiAsr.enabled;
+    $("cfgOaiAsrBase").value = oaiAsr.base_url || "";
+    $("cfgOaiAsrBase").dataset.savedOrigin = urlOrigin(oaiAsr.base_url || "");
+    $("cfgOaiAsrModel").value = oaiAsr.model || "whisper-1";
+    $("cfgOaiAsrKey").value = oaiAsr.api_key || "";
+    $("cfgOaiAsrKey").placeholder = "sk-...";
+    $("cfgOaiAsrLang").value = oaiAsr.language || "";
+    $("cfgOaiAsrPrompt").value = oaiAsr.prompt || "";
+    renderExtraEndpoints(oaiAsr.extra_endpoints || []);
+
+    const dash = cfg.dashscope_asr || {};
+    $("cfgDashscopeEnabled").checked = !!dash.enabled;
+    $("cfgDashscopeKey").value = dash.api_key || "";
+    $("cfgDashscopeModel").value = dash.model || "paraformer-realtime-v2";
+    $("cfgDashscopeVocab").value = dash.vocabulary_id || "";
+    $("cfgDashscopeLangs").value = (dash.language_hints || ["zh", "en"]).join(",");
+
+    const dg = cfg.deepgram_asr || {};
+    $("cfgDeepgramEnabled").checked = !!dg.enabled;
+    $("cfgDeepgramKey").value = dg.api_key || "";
+    $("cfgDeepgramModel").value = dg.model || "nova-3";
+    $("cfgDeepgramLang").value = dg.language || "multi";
+    $("cfgDeepgramSmartFormat").checked = dg.smart_format !== false;
+
+    const volcAsr = cfg.volcengine_asr || {};
+    $("cfgVolcAsrEnabled").checked = !!volcAsr.enabled;
+    $("cfgVolcAsrAppId").value = volcAsr.app_id || "";
+    $("cfgVolcAsrToken").value = volcAsr.access_token || "";
+    $("cfgVolcAsrResource").value = volcAsr.resource_id || "volc.bigasr.sauc.duration";
+    $("cfgVolcAsrLang").value = volcAsr.language || "";
+
+    const sherpaStream = cfg.local_sherpa_streaming || {};
+    $("cfgSherpaStreamEnabled").checked = !!sherpaStream.enabled;
+    $("cfgSherpaStreamDir").value = sherpaStream.model_dir || "";
+    $("cfgSherpaStreamType").value = sherpaStream.model_type || "auto";
+
+    const mlx = cfg.local_mlx || {};
+    $("cfgMlxEnabled").checked = !!mlx.enabled;
+    $("cfgMlxBackend").value = mlx.backend || "auto";
+    $("cfgMlxModel").value = mlx.model || "mlx-community/whisper-large-v3-turbo";
+    $("cfgMlxLang").value = mlx.language || "";
+    $("cfgMlxPrompt").value = mlx.initial_prompt || "";
+
     const mimoTts = (cfg.tts && cfg.tts.mimo) || {};
     $("cfgMimoTtsEnabled").checked = !!mimoTts.enabled;
     $("cfgMimoTtsBase").value = mimoTts.base_url || "https://token-plan-cn.xiaomimimo.com/v1";
+    $("cfgMimoTtsBase").dataset.savedOrigin = urlOrigin(mimoTts.base_url || "https://token-plan-cn.xiaomimimo.com/v1");
     $("cfgMimoTtsModel").value = mimoTts.model || "mimo-v2.5-tts";
     $("cfgMimoTtsKey").value = mimoTts.api_key || "";
+    $("cfgMimoTtsKey").placeholder = "tp-...";
     $("cfgMimoTtsVoice").value = mimoTts.default_voice || "mimo_default";
     $("cfgMimoTtsStyle").value = mimoTts.style_prompt || "";
+
+    const kokoroTts = (cfg.tts && cfg.tts.kokoro) || {};
+    $("cfgKokoroTtsEnabled").checked = !!kokoroTts.enabled;
+    $("cfgKokoroModel").value = kokoroTts.model_path || "";
+    $("cfgKokoroVoices").value = kokoroTts.voices_path || "";
+    $("cfgKokoroVoice").value = kokoroTts.default_voice || "zf_xiaobei";
+    $("cfgKokoroLang").value = kokoroTts.lang || "cmn";
+
+    const minimaxTts = (cfg.tts && cfg.tts.minimax) || {};
+    $("cfgMinimaxTtsEnabled").checked = !!minimaxTts.enabled;
+    $("cfgMinimaxTtsKey").value = minimaxTts.api_key || "";
+    $("cfgMinimaxTtsGroup").value = minimaxTts.group_id || "";
+    $("cfgMinimaxTtsModel").value = minimaxTts.model || "speech-02-hd";
+    $("cfgMinimaxTtsVoice").value = minimaxTts.default_voice || "male-qn-qingse";
+
+    const volcTts = (cfg.tts && cfg.tts.volcengine) || {};
+    $("cfgVolcTtsEnabled").checked = !!volcTts.enabled;
+    $("cfgVolcTtsAppId").value = volcTts.app_id || "";
+    $("cfgVolcTtsToken").value = volcTts.access_token || "";
+    $("cfgVolcTtsCluster").value = volcTts.cluster || "volcano_tts";
+    $("cfgVolcTtsVoice").value = volcTts.default_voice || "BV001_streaming";
+
     $("cfgGlossary").value = (cfg.glossary || []).join("\n");
+    $("settingsMsg").classList.remove("error-text");
     $("settingsMsg").textContent = "";
 
     const list = $("settingsProviders");
@@ -1372,9 +1905,55 @@
       .split(/\r?\n/)
       .map(s => s.trim())
       .filter(Boolean);
+    const dashLangs = $("cfgDashscopeLangs").value
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean);
     const patch = {
       enabled_providers: enabled,
       glossary: glossaryLines,
+      openai_asr: {
+        enabled: $("cfgOaiAsrEnabled").checked,
+        base_url: $("cfgOaiAsrBase").value.trim(),
+        model: $("cfgOaiAsrModel").value.trim() || "whisper-1",
+        api_key: $("cfgOaiAsrKey").value.trim(),
+        language: $("cfgOaiAsrLang").value.trim(),
+        prompt: $("cfgOaiAsrPrompt").value.trim(),
+        extra_endpoints: collectExtraEndpoints(),
+      },
+      dashscope_asr: {
+        enabled: $("cfgDashscopeEnabled").checked,
+        api_key: $("cfgDashscopeKey").value.trim(),
+        model: $("cfgDashscopeModel").value.trim() || "paraformer-realtime-v2",
+        vocabulary_id: $("cfgDashscopeVocab").value.trim(),
+        language_hints: dashLangs.length ? dashLangs : ["zh", "en"],
+      },
+      deepgram_asr: {
+        enabled: $("cfgDeepgramEnabled").checked,
+        api_key: $("cfgDeepgramKey").value.trim(),
+        model: $("cfgDeepgramModel").value.trim() || "nova-3",
+        language: $("cfgDeepgramLang").value.trim() || "multi",
+        smart_format: $("cfgDeepgramSmartFormat").checked,
+      },
+      volcengine_asr: {
+        enabled: $("cfgVolcAsrEnabled").checked,
+        app_id: $("cfgVolcAsrAppId").value.trim(),
+        access_token: $("cfgVolcAsrToken").value.trim(),
+        resource_id: $("cfgVolcAsrResource").value.trim() || "volc.bigasr.sauc.duration",
+        language: $("cfgVolcAsrLang").value.trim(),
+      },
+      local_sherpa_streaming: {
+        enabled: $("cfgSherpaStreamEnabled").checked,
+        model_dir: $("cfgSherpaStreamDir").value.trim(),
+        model_type: $("cfgSherpaStreamType").value || "auto",
+      },
+      local_mlx: {
+        enabled: $("cfgMlxEnabled").checked,
+        backend: $("cfgMlxBackend").value || "auto",
+        model: $("cfgMlxModel").value.trim() || "mlx-community/whisper-large-v3-turbo",
+        language: $("cfgMlxLang").value.trim(),
+        initial_prompt: $("cfgMlxPrompt").value.trim(),
+      },
       llm: {
         enabled: $("cfgLlmEnabled").checked,
         base_url: $("cfgLlmBase").value.trim(),
@@ -1390,6 +1969,27 @@
           default_voice: $("cfgMimoTtsVoice").value.trim() || "mimo_default",
           style_prompt: $("cfgMimoTtsStyle").value.trim(),
         },
+        kokoro: {
+          enabled: $("cfgKokoroTtsEnabled").checked,
+          model_path: $("cfgKokoroModel").value.trim(),
+          voices_path: $("cfgKokoroVoices").value.trim(),
+          default_voice: $("cfgKokoroVoice").value.trim() || "zf_xiaobei",
+          lang: $("cfgKokoroLang").value.trim() || "cmn",
+        },
+        minimax: {
+          enabled: $("cfgMinimaxTtsEnabled").checked,
+          api_key: $("cfgMinimaxTtsKey").value.trim(),
+          group_id: $("cfgMinimaxTtsGroup").value.trim(),
+          model: $("cfgMinimaxTtsModel").value.trim() || "speech-02-hd",
+          default_voice: $("cfgMinimaxTtsVoice").value.trim() || "male-qn-qingse",
+        },
+        volcengine: {
+          enabled: $("cfgVolcTtsEnabled").checked,
+          app_id: $("cfgVolcTtsAppId").value.trim(),
+          access_token: $("cfgVolcTtsToken").value.trim(),
+          cluster: $("cfgVolcTtsCluster").value.trim() || "volcano_tts",
+          default_voice: $("cfgVolcTtsVoice").value.trim() || "BV001_streaming",
+        },
       },
     };
     const resp = await fetch("/api/config", {
@@ -1398,12 +1998,23 @@
       body: JSON.stringify(patch),
     });
     if (resp.ok) {
+      $("settingsMsg").classList.remove("error-text");
       $("settingsMsg").textContent = "已保存";
       await init();
       setTimeout(() => $("settingsModal").classList.remove("open"), 400);
     } else {
-      const err = await resp.json();
-      $("settingsMsg").textContent = "保存失败: " + (err.detail || resp.status);
+      let detail = String(resp.status);
+      try {
+        const err = await resp.json();
+        detail = err.detail || detail;
+      } catch (_) {
+        try {
+          const text = await resp.text();
+          if (text) detail = text;
+        } catch (_) {}
+      }
+      $("settingsMsg").classList.add("error-text");
+      $("settingsMsg").textContent = "保存失败: " + detail;
     }
   });
 

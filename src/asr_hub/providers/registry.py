@@ -9,23 +9,36 @@ from collections.abc import Callable
 from typing import Any
 
 from asr_hub.chunker import AudioChunk, split_pcm_on_silence
-from asr_hub.config import AppConfig
+from asr_hub.config import AppConfig, normalize_openai_endpoint_slug
 from asr_hub.glossary import (
     apply_glossary_replacements,
     apply_glossary_to_segments,
     build_whisper_initial_prompt,
+    parse_glossary,
 )
 from asr_hub.providers._common import StateStore
 from asr_hub.providers.baidu import BaiduProvider
 from asr_hub.providers.base import ASRResult, BaseASRProvider
+from asr_hub.providers.dashscope import DashScopeProvider
+from asr_hub.providers.deepgram import DeepgramProvider
 from asr_hub.providers.doubao import DoubaoProvider
 from asr_hub.providers.ifly import IFlyProvider
 from asr_hub.providers.local_funasr import LocalFunASRProvider
+from asr_hub.providers.local_mlx import LocalMLXProvider
 from asr_hub.providers.local_sensevoice import LocalSenseVoiceProvider
+from asr_hub.providers.local_sherpa_streaming import LocalSherpaStreamingProvider
 from asr_hub.providers.local_whisper import LocalWhisperProvider
 from asr_hub.providers.openai_compat import OpenAICompatASRProvider
 from asr_hub.providers.qwen import QwenProvider
+from asr_hub.providers.volcengine import VolcengineASRProvider
 from asr_hub.providers.wetype import WeTypeProvider
+
+
+def _extra_openai_provider_name(raw_name: str) -> str:
+    slug = normalize_openai_endpoint_slug(raw_name)
+    if not slug:
+        return ""
+    return f"openai_compat:{slug}"
 
 
 def _is_cjk(ch: str) -> bool:
@@ -52,35 +65,94 @@ class ProviderRegistry:
         self.config = config
         self.state_store = StateStore(config.resolved_state_dir())
         self._providers: dict[str, BaseASRProvider] = {}
+        self._extra_openai_names: set[str] = set()
         self._build_default_providers()
+
+    def _sync_extra_openai_endpoints(
+        self, config: AppConfig, glossary_prompt: str | None
+    ) -> None:
+        desired: dict[str, Any] = {}
+        for ep in config.openai_asr.extra_endpoints:
+            pname = _extra_openai_provider_name(ep.name)
+            if not pname:
+                continue
+            desired[pname] = ep
+
+        for stale in list(self._extra_openai_names - desired.keys()):
+            self._providers.pop(stale, None)
+
+        for pname, ep_cfg in desired.items():
+            existing = self._providers.get(pname)
+            if isinstance(existing, OpenAICompatASRProvider):
+                existing.config = ep_cfg
+                existing.glossary_prompt = glossary_prompt
+                existing.label = (
+                    ep_cfg.label.strip()
+                    if ep_cfg.label.strip()
+                    else f"OpenAI-Compatible ASR ({pname})"
+                )
+            else:
+                self._providers[pname] = OpenAICompatASRProvider(
+                    ep_cfg,
+                    name=pname,
+                    label=ep_cfg.label or None,
+                    glossary_prompt=glossary_prompt,
+                )
+
+        self._extra_openai_names = set(desired.keys())
 
     def _build_default_providers(self) -> None:
         whisper_prompt = build_whisper_initial_prompt(self.config.glossary)
+        glossary_terms = parse_glossary(self.config.glossary).prompt_terms
         providers: list[BaseASRProvider] = [
             DoubaoProvider(self.state_store),
             WeTypeProvider(self.state_store),
             QwenProvider(self.state_store),
             BaiduProvider(self.state_store),
             IFlyProvider(),
-            OpenAICompatASRProvider(self.config.openai_asr),
+            DashScopeProvider(self.config.dashscope_asr),
+            DeepgramProvider(self.config.deepgram_asr, glossary_terms=glossary_terms),
+            VolcengineASRProvider(self.config.volcengine_asr),
+            OpenAICompatASRProvider(self.config.openai_asr, glossary_prompt=whisper_prompt),
             LocalWhisperProvider(self.config.local_whisper, glossary_prompt=whisper_prompt),
             LocalSenseVoiceProvider(self.config.local_sensevoice),
+            LocalSherpaStreamingProvider(self.config.local_sherpa_streaming),
             LocalFunASRProvider(self.config.local_funasr),
+            LocalMLXProvider(self.config.local_mlx, glossary_prompt=whisper_prompt),
         ]
         self._providers = {p.name: p for p in providers}
+        self._sync_extra_openai_endpoints(self.config, whisper_prompt)
 
     def sync_config(self, config: AppConfig) -> None:
         self.config = config
         self.state_store = StateStore(config.resolved_state_dir())
+        whisper_prompt = build_whisper_initial_prompt(config.glossary)
+        glossary_terms = parse_glossary(config.glossary).prompt_terms
+
+        if isinstance(self._providers.get("dashscope"), DashScopeProvider):
+            self._providers["dashscope"].config = config.dashscope_asr  # type: ignore[attr-defined]
+        if isinstance(self._providers.get("deepgram"), DeepgramProvider):
+            self._providers["deepgram"].config = config.deepgram_asr  # type: ignore[attr-defined]
+            self._providers["deepgram"].glossary_terms = glossary_terms  # type: ignore[attr-defined]
+        if isinstance(self._providers.get("volcengine_asr"), VolcengineASRProvider):
+            self._providers["volcengine_asr"].config = config.volcengine_asr  # type: ignore[attr-defined]
         if isinstance(self._providers.get("openai_compat"), OpenAICompatASRProvider):
             self._providers["openai_compat"].config = config.openai_asr  # type: ignore[attr-defined]
+            self._providers["openai_compat"].glossary_prompt = whisper_prompt  # type: ignore[attr-defined]
         if isinstance(self._providers.get("local_whisper"), LocalWhisperProvider):
             self._providers["local_whisper"].config = config.local_whisper  # type: ignore[attr-defined]
-            self._providers["local_whisper"].glossary_prompt = build_whisper_initial_prompt(config.glossary)  # type: ignore[attr-defined]
+            self._providers["local_whisper"].glossary_prompt = whisper_prompt  # type: ignore[attr-defined]
         if isinstance(self._providers.get("local_sensevoice"), LocalSenseVoiceProvider):
             self._providers["local_sensevoice"].config = config.local_sensevoice  # type: ignore[attr-defined]
+        if isinstance(self._providers.get("local_sherpa_streaming"), LocalSherpaStreamingProvider):
+            self._providers["local_sherpa_streaming"].config = config.local_sherpa_streaming  # type: ignore[attr-defined]
         if isinstance(self._providers.get("local_funasr"), LocalFunASRProvider):
             self._providers["local_funasr"].config = config.local_funasr  # type: ignore[attr-defined]
+        if isinstance(self._providers.get("local_mlx"), LocalMLXProvider):
+            self._providers["local_mlx"].config = config.local_mlx  # type: ignore[attr-defined]
+            self._providers["local_mlx"].glossary_prompt = whisper_prompt  # type: ignore[attr-defined]
+
+        self._sync_extra_openai_endpoints(config, whisper_prompt)
 
     def register(self, provider: BaseASRProvider) -> None:
         self._providers[provider.name] = provider
