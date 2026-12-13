@@ -21,9 +21,11 @@ local-sensevoice = ["sherpa-onnx>=1.10.0"]
 local-funasr = ["funasr>=1.2.0", "modelscope>=1.18.0", "torch>=2.2.0"]
 local-mlx = ["mlx-whisper>=0.4.0"]
 local-kokoro = ["kokoro-onnx>=0.4.0", "misaki[zh]>=0.9.4"]
+diarize = ["sherpa-onnx>=1.10.0", "numpy>=1.26.0"]
 local-all = [
     "faster-whisper>=1.1.0",
     "sherpa-onnx>=1.10.0",
+    "numpy>=1.26.0",
     "funasr>=1.2.0",
     "modelscope>=1.18.0",
     "torch>=2.2.0",

@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     llm_mode TEXT NOT NULL DEFAULT 'none',
     llm_model TEXT NOT NULL DEFAULT '',
     segments_json TEXT NOT NULL DEFAULT '[]',
-    results_json TEXT NOT NULL DEFAULT '[]'
+    results_json TEXT NOT NULL DEFAULT '[]',
+    diarize INTEGER NOT NULL DEFAULT 0,
+    local_only INTEGER NOT NULL DEFAULT 0,
+    speakers_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_file_sha256 ON jobs (file_sha256);
@@ -57,6 +60,9 @@ _UPDATABLE_COLUMNS = frozenset(
         "llm_model",
         "segments_json",
         "results_json",
+        "diarize",
+        "local_only",
+        "speakers_json",
     }
 )
 
@@ -79,8 +85,17 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
             results = []
     except ValueError:
         results = []
+    try:
+        speakers = json.loads(data.get("speakers_json") or "[]")
+        if not isinstance(speakers, list):
+            speakers = []
+    except ValueError:
+        speakers = []
     data["segments"] = segments
     data["results"] = results
+    data["speakers"] = speakers
+    data["diarize"] = bool(data.get("diarize", 0))
+    data["local_only"] = bool(data.get("local_only", 0))
     return data
 
 
@@ -96,7 +111,23 @@ class HistoryStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.executescript(_SCHEMA_SQL)
+            self._migrate_schema()
             self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """Add new columns to pre-existing SQLite databases without losing data."""
+        existing_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(jobs)").fetchall()
+        }
+        migrations = [
+            ("diarize", "ALTER TABLE jobs ADD COLUMN diarize INTEGER NOT NULL DEFAULT 0"),
+            ("local_only", "ALTER TABLE jobs ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0"),
+            ("speakers_json", "ALTER TABLE jobs ADD COLUMN speakers_json TEXT NOT NULL DEFAULT '[]'"),
+        ]
+        for col, stmt in migrations:
+            if col not in existing_cols:
+                self._conn.execute(stmt)
 
     def close(self) -> None:
         with self._lock:
@@ -123,8 +154,12 @@ class HistoryStore:
         llm_model: str = "",
         segments: list[dict[str, Any]] | None = None,
         results: list[dict[str, Any]] | None = None,
+        speakers: list[dict[str, Any]] | None = None,
         segments_json: str | None = None,
         results_json: str | None = None,
+        speakers_json: str | None = None,
+        diarize: bool = False,
+        local_only: bool = False,
     ) -> dict[str, Any]:
         jid = job_id or uuid.uuid4().hex
         now = _utc_now_iso()
@@ -138,6 +173,11 @@ class HistoryStore:
             if results_json is not None
             else json.dumps(results or [], ensure_ascii=False)
         )
+        spk_json = (
+            speakers_json
+            if speakers_json is not None
+            else json.dumps(speakers or [], ensure_ascii=False)
+        )
 
         with self._lock:
             self._conn.execute(
@@ -146,8 +186,8 @@ class HistoryStore:
                     id, created_at, updated_at, filename, file_sha256, file_size,
                     duration_seconds, provider, mode, status, chunks_total, chunks_done,
                     error, text, raw_text, refined_text, llm_mode, llm_model,
-                    segments_json, results_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    segments_json, results_json, diarize, local_only, speakers_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     jid,
@@ -170,6 +210,9 @@ class HistoryStore:
                     llm_model,
                     seg_json,
                     res_json,
+                    1 if diarize else 0,
+                    1 if local_only else 0,
+                    spk_json,
                 ),
             )
             self._conn.commit()
@@ -183,11 +226,16 @@ class HistoryStore:
             normalized["segments_json"] = json.dumps(fields.pop("segments") or [], ensure_ascii=False)
         if "results" in fields:
             normalized["results_json"] = json.dumps(fields.pop("results") or [], ensure_ascii=False)
+        if "speakers" in fields:
+            normalized["speakers_json"] = json.dumps(fields.pop("speakers") or [], ensure_ascii=False)
 
         for k, v in fields.items():
             if k not in _UPDATABLE_COLUMNS:
                 raise ValueError(f"Unsupported job field: {k}")
-            normalized[k] = "" if v is None else v
+            if k in ("diarize", "local_only"):
+                normalized[k] = 1 if bool(v) else 0
+            else:
+                normalized[k] = "" if v is None else v
 
         if not normalized:
             return self.get_job(job_id)
@@ -214,6 +262,8 @@ class HistoryStore:
         sha256: str,
         provider: str | None = None,
         mode: str | None = "single",
+        diarize: bool | None = None,
+        local_only: bool | None = None,
     ) -> dict[str, Any] | None:
         if not sha256:
             return None
@@ -222,6 +272,12 @@ class HistoryStore:
         if mode:
             clauses.append("mode = ?")
             params.append(mode)
+        if diarize is not None:
+            clauses.append("diarize = ?")
+            params.append(1 if diarize else 0)
+        if local_only is not None:
+            clauses.append("local_only = ?")
+            params.append(1 if local_only else 0)
         if provider and provider != "auto":
             clauses.append("provider = ?")
             params.append(provider)

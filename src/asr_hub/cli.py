@@ -243,6 +243,21 @@ def build_parser() -> argparse.ArgumentParser:
         choices=list(MEDIA_TYPES.keys()),
         help="Output audio format (default: inferred from -o extension or mp3)",
     )
+
+    p_diar = sub.add_parser(
+        "download-diarization-models",
+        help="Download sherpa-onnx speaker diarization ONNX models (pyannote-seg + CAM++)",
+    )
+    p_diar.add_argument(
+        "--model-dir",
+        default=None,
+        help="Target directory (default: config diarization.model_dir or ~/.cache/asr-hub/diarization)",
+    )
+    p_diar.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download models even if already present",
+    )
     return parser
 
 
@@ -280,6 +295,22 @@ async def _run_speak(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_download_diarization_models(args: argparse.Namespace) -> int:
+    from asr_hub.diarization.models import download_diarization_models
+
+    cfg_mgr = ConfigManager(config_path=Path(args.config).expanduser() if args.config else None)
+    target_dir = Path(args.model_dir).expanduser() if args.model_dir else None
+    paths = download_diarization_models(
+        model_dir=target_dir,
+        config=cfg_mgr.config.diarization,
+        force=bool(args.force),
+    )
+    print(f"Diarization models ready in {paths.model_dir}:")
+    print(f"  segmentation: {paths.segmentation_model}")
+    print(f"  embedding:    {paths.embedding_model}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -291,6 +322,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(asyncio.run(_run_transcribe(args)))
     if args.command == "speak":
         raise SystemExit(asyncio.run(_run_speak(args)))
+    if args.command == "download-diarization-models":
+        raise SystemExit(_cmd_download_diarization_models(args))
 
 
 if __name__ == "__main__":

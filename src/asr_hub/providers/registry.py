@@ -58,6 +58,18 @@ def _join_chunk_texts(texts: list[str]) -> str:
     return out
 
 
+class LocalOnlyError(RuntimeError):
+    """Raised when ``local_only=True`` cannot be satisfied by any local ASR provider."""
+
+    def __init__(self, message: str = "local_only=true requires an enabled local ASR provider", status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _is_local_provider(provider: BaseASRProvider) -> bool:
+    return getattr(provider, "kind", "cloud") == "local"
+
+
 class ProviderRegistry:
     """Manages all registered ASR providers, availability, and fallback orchestration."""
 
@@ -184,12 +196,14 @@ class ProviderRegistry:
             )
         return items
 
-    def enabled_chain(self) -> list[str]:
+    def enabled_chain(self, *, local_only: bool = False) -> list[str]:
         """Return enabled & currently available providers in configured priority order."""
         chain: list[str] = []
         for name in self.config.enabled_providers:
             p = self._providers.get(name)
             if p is None:
+                continue
+            if local_only and not _is_local_provider(p):
                 continue
             ok, _ = p.is_available()
             if ok:
@@ -252,6 +266,7 @@ class ProviderRegistry:
         provider_name: str,
         sample_rate: int,
         on_progress: Callable[[int, int, dict[str, Any]], None] | None = None,
+        local_only: bool = False,
     ) -> tuple[ASRResult, list[dict[str, str]]]:
         t0 = time.monotonic()
         timeout = self.config.provider_timeout_seconds
@@ -260,18 +275,28 @@ class ProviderRegistry:
 
         is_auto = not provider_name or provider_name == "auto"
         if is_auto:
-            chain = self.enabled_chain()
+            chain = self.enabled_chain(local_only=local_only)
             if not chain:
+                if local_only:
+                    raise LocalOnlyError(
+                        "local_only=true requires an enabled local ASR provider",
+                        status_code=503,
+                    )
                 raise RuntimeError("No enabled and available ASR providers.")
             first_kind = getattr(self._providers[chain[0]], "kind", "cloud")
             concurrency = 1 if first_kind == "local" else base_concurrency
         else:
             provider = self.get(provider_name)
+            if local_only and not _is_local_provider(provider):
+                raise LocalOnlyError(
+                    f"local_only=true requires an enabled local ASR provider (provider '{provider_name}' is not local)",
+                    status_code=400,
+                )
             ok, reason = provider.is_available()
             if not ok:
                 raise RuntimeError(f"Provider '{provider_name}' is unavailable: {reason}")
             chain = [provider_name]
-            is_local = getattr(provider, "kind", "cloud") == "local"
+            is_local = _is_local_provider(provider)
             concurrency = 1 if is_local else base_concurrency
 
         sem = asyncio.Semaphore(concurrency)
@@ -365,6 +390,7 @@ class ProviderRegistry:
         provider_name: str = "auto",
         sample_rate: int = 16000,
         on_progress: Callable[[int, int, dict[str, Any]], None] | None = None,
+        local_only: bool = False,
     ) -> tuple[ASRResult, list[dict[str, str]]]:
         """Transcribe using a named provider or auto-fallback chain.
 
@@ -386,11 +412,17 @@ class ProviderRegistry:
                 provider_name=provider_name,
                 sample_rate=sample_rate,
                 on_progress=on_progress,
+                local_only=local_only,
             )
 
         timeout = self.config.provider_timeout_seconds
         if provider_name and provider_name != "auto":
             provider = self.get(provider_name)
+            if local_only and not _is_local_provider(provider):
+                raise LocalOnlyError(
+                    f"local_only=true requires an enabled local ASR provider (provider '{provider_name}' is not local)",
+                    status_code=400,
+                )
             ok, reason = provider.is_available()
             if not ok:
                 raise RuntimeError(f"Provider '{provider_name}' is unavailable: {reason}")
@@ -399,8 +431,13 @@ class ProviderRegistry:
                 result.text = apply_glossary_replacements(result.text, self.config.glossary)
             return result, []
 
-        chain = self.enabled_chain()
+        chain = self.enabled_chain(local_only=local_only)
         if not chain:
+            if local_only:
+                raise LocalOnlyError(
+                    "local_only=true requires an enabled local ASR provider",
+                    status_code=503,
+                )
             raise RuntimeError("No enabled and available ASR providers.")
 
         attempts: list[dict[str, str]] = []
@@ -424,13 +461,31 @@ class ProviderRegistry:
         pcm_bytes: bytes,
         provider_names: list[str],
         sample_rate: int = 16000,
+        local_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Run multiple providers concurrently for side-by-side comparison."""
+        if local_only:
+            non_local = [
+                n for n in provider_names
+                if n in self._providers and not _is_local_provider(self._providers[n])
+            ]
+            if non_local:
+                raise LocalOnlyError(
+                    f"local_only=true requires an enabled local ASR provider (non-local requested: {', '.join(non_local)})",
+                    status_code=400,
+                )
 
         async def run_one(name: str) -> dict[str, Any]:
             if name not in self._providers:
                 return {"provider": name, "ok": False, "error": f"Unknown provider '{name}'"}
             provider = self._providers[name]
+            if local_only and not _is_local_provider(provider):
+                return {
+                    "provider": name,
+                    "label": provider.label,
+                    "ok": False,
+                    "error": "local_only=true requires an enabled local ASR provider",
+                }
             ok, reason = provider.is_available()
             if not ok:
                 return {"provider": name, "ok": False, "error": reason or "Unavailable"}
@@ -439,6 +494,7 @@ class ProviderRegistry:
                     pcm_bytes,
                     provider_name=name,
                     sample_rate=sample_rate,
+                    local_only=local_only,
                 )
                 item: dict[str, Any] = {
                     "provider": res.provider,

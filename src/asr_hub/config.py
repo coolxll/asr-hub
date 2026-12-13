@@ -313,6 +313,37 @@ class TTSConfig(BaseModel):
     volcengine: VolcengineTTSConfig = Field(default_factory=VolcengineTTSConfig)
 
 
+class DiarizationConfig(BaseModel):
+    enabled: bool = False
+    engine: str = "sherpa_onnx"
+    model_dir: str = ""
+    segmentation_model: str = "pyannote-segmentation-3-0"
+    embedding_model: str = "3dspeaker_speech_campplus_sv_zh-cn_16k-common"
+    num_threads: int = 4
+    provider: str = "cpu"
+
+    # Offline global clustering parameters
+    offline_threshold: float = 0.55
+    min_duration_on: float = 0.30
+    min_duration_off: float = 0.50
+    merge_gap_seconds: float = 0.80
+    max_segment_seconds: float = 25.0
+
+    # Online VAD chunk alignment parameters
+    online_enabled: bool = True
+    online_assign_threshold: float = 0.58
+    online_update_threshold: float = 0.72
+    online_min_embed_seconds: float = 1.0
+    online_min_new_speaker_seconds: float = 1.5
+    online_intra_chunk_split_seconds: float = 3.5
+    online_max_speakers: int = 12
+    online_session_ttl_seconds: int = 3600
+
+    # Future voiceprint extension hooks
+    voiceprint_matching_enabled: bool = False
+    voiceprint_match_threshold: float = 0.72
+
+
 class AppConfig(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="ASR_HUB_",
@@ -351,6 +382,7 @@ class AppConfig(BaseSettings):
     dashscope_asr: DashScopeASRConfig = Field(default_factory=DashScopeASRConfig)
     deepgram_asr: DeepgramASRConfig = Field(default_factory=DeepgramASRConfig)
     volcengine_asr: VolcengineASRConfig = Field(default_factory=VolcengineASRConfig)
+    diarization: DiarizationConfig = Field(default_factory=DiarizationConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
 
     def resolved_state_dir(self) -> Path:

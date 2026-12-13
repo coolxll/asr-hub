@@ -12,6 +12,9 @@ from typing import Any
 
 from asr_hub.audio import load_pcm_from_file
 from asr_hub.config import ConfigManager
+from asr_hub.diarization.base import BaseDiarizer, BaseSpeakerEmbedder, DiarizationOptions
+from asr_hub.diarization.pipeline import OfflineDiarizationPipeline
+from asr_hub.diarization.session_store import SpeakerSessionStore
 from asr_hub.glossary import parse_glossary
 from asr_hub.history import HistoryStore
 from asr_hub.llm.refiner import LLMRefiner, RefineResult
@@ -48,11 +51,18 @@ class JobManager:
         registry: ProviderRegistry,
         refiner: LLMRefiner,
         history: HistoryStore,
+        *,
+        diarizer: BaseDiarizer | None = None,
+        embedder: BaseSpeakerEmbedder | None = None,
+        session_store: SpeakerSessionStore | None = None,
     ) -> None:
         self.config_manager = config_manager
         self.registry = registry
         self.refiner = refiner
         self.history = history
+        self.diarizer = diarizer
+        self.embedder = embedder
+        self.session_store = session_store
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any] | None]]] = {}
 
@@ -90,21 +100,35 @@ class JobManager:
         llm_mode: str = "none",
         llm_prompt: str | None = None,
         force: bool = False,
+        diarize: bool = False,
+        session_id: str | None = None,
+        track: str = "default",
+        local_only: bool = False,
+        num_speakers: int | None = None,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
     ) -> dict[str, Any]:
         file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         file_size = len(raw_bytes)
-        mode = "compare" if (providers and providers.strip()) else "single"
+        if providers and providers.strip():
+            mode = "compare"
+        elif diarize:
+            mode = "diarize"
+        else:
+            mode = "single"
         selected_provider = (
             providers.strip()
             if mode == "compare" and providers
             else (provider or self.config_manager.config.default_provider or "auto")
         )
 
-        if not force and mode == "single":
+        if not force and mode in ("single", "diarize"):
             existing = self.history.find_latest_by_sha256(
                 file_sha256,
                 provider=selected_provider if selected_provider != "auto" else None,
-                mode="single",
+                mode=mode,
+                diarize=diarize,
+                local_only=local_only,
             )
             if existing is not None:
                 return {
@@ -129,6 +153,8 @@ class JobManager:
             mode=mode,
             status="queued",
             llm_mode=llm_mode or "none",
+            diarize=diarize,
+            local_only=local_only,
         )
         job_id = job["id"]
 
@@ -141,6 +167,13 @@ class JobManager:
                 mode=mode,
                 llm_mode=llm_mode or "none",
                 llm_prompt=llm_prompt,
+                diarize=diarize,
+                session_id=session_id,
+                track=track or "default",
+                local_only=local_only,
+                num_speakers=num_speakers,
+                min_speakers=min_speakers,
+                max_speakers=max_speakers,
             )
         )
         self._tasks[job_id] = task
@@ -164,6 +197,13 @@ class JobManager:
         mode: str,
         llm_mode: str,
         llm_prompt: str | None,
+        diarize: bool = False,
+        session_id: str | None = None,
+        track: str = "default",
+        local_only: bool = False,
+        num_speakers: int | None = None,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
     ) -> None:
         try:
             self.history.update_job(job_id, status="running")
@@ -182,6 +222,7 @@ class JobManager:
             actual_provider = provider
             segments: list[dict[str, Any]] = []
             results: list[dict[str, Any]] = []
+            speakers: list[dict[str, Any]] = []
             chunks_total = 1
             chunks_done = 0
 
@@ -194,7 +235,11 @@ class JobManager:
                     "progress",
                     {"job_id": job_id, "stage": "asr", "done": 0, "total": len(names), "percent": 0},
                 )
-                results = await self.registry.transcribe_many(normalized.pcm, names)
+                results = await self.registry.transcribe_many(
+                    normalized.pcm,
+                    names,
+                    local_only=local_only,
+                )
                 primary = next((r for r in results if r.get("ok") and r.get("text")), None)
                 raw_text = str(primary["text"]) if primary else ""
                 actual_provider = ",".join(names)
@@ -206,6 +251,85 @@ class JobManager:
                     job_id,
                     "progress",
                     {"job_id": job_id, "stage": "asr", "done": chunks_done, "total": chunks_total, "percent": 100},
+                )
+            elif diarize:
+                diar_cfg = self.config_manager.config.diarization
+                if not diar_cfg.enabled:
+                    raise RuntimeError(
+                        "Speaker diarization is disabled (set ASR_HUB_DIARIZATION__ENABLED=true)."
+                    )
+                if self.diarizer is None:
+                    raise RuntimeError("Speaker diarization engine is not configured.")
+                diar_ok, diar_reason = self.diarizer.is_available()
+                if not diar_ok:
+                    raise RuntimeError(diar_reason or "Speaker diarization engine is unavailable.")
+
+                def on_stage(stage: str, percent: int) -> None:
+                    self._publish(
+                        job_id,
+                        "progress",
+                        {"job_id": job_id, "stage": stage, "percent": percent},
+                    )
+
+                def on_diar_asr_progress(done: int, total: int, seg: dict[str, Any]) -> None:
+                    nonlocal chunks_done, chunks_total
+                    chunks_done = done
+                    chunks_total = total
+                    self.history.update_job(job_id, chunks_done=done, chunks_total=total)
+                    pct = int(round((done / total) * 100)) if total else 100
+                    self._publish(
+                        job_id,
+                        "progress",
+                        {
+                            "job_id": job_id,
+                            "stage": "asr",
+                            "done": done,
+                            "total": total,
+                            "percent": pct,
+                            "provider": seg.get("provider", ""),
+                            "speaker_id": seg.get("speaker_id", ""),
+                        },
+                    )
+
+                pipeline = OfflineDiarizationPipeline(
+                    config=diar_cfg,
+                    diarizer=self.diarizer,
+                    embedder=self.embedder,
+                    registry=self.registry,
+                    session_store=self.session_store,
+                )
+                diar_res = await pipeline.run(
+                    normalized.pcm,
+                    sample_rate=normalized.sample_rate,
+                    provider_name=provider,
+                    local_only=local_only,
+                    session_id=session_id,
+                    track=track,
+                    options=DiarizationOptions(
+                        num_speakers=num_speakers,
+                        min_speakers=min_speakers,
+                        max_speakers=max_speakers,
+                    ),
+                    on_stage=on_stage,
+                    on_asr_progress=on_diar_asr_progress,
+                )
+                raw_text = diar_res.text
+                actual_provider = diar_res.provider
+                segments = diar_res.segments
+                speakers = diar_res.speakers
+                chunks_total = diar_res.chunks_total
+                chunks_done = chunks_total
+                self._publish(
+                    job_id,
+                    "progress",
+                    {
+                        "job_id": job_id,
+                        "stage": "asr",
+                        "done": chunks_done,
+                        "total": chunks_total,
+                        "percent": 100,
+                        "provider": actual_provider,
+                    },
                 )
             else:
                 def on_asr_progress(done: int, total: int, seg: dict[str, Any]) -> None:
@@ -231,6 +355,7 @@ class JobManager:
                     normalized.pcm,
                     provider_name=provider,
                     on_progress=on_asr_progress,
+                    local_only=local_only,
                 )
                 raw_text = res.text
                 actual_provider = res.provider
@@ -304,6 +429,7 @@ class JobManager:
                 llm_model=llm_model,
                 segments=segments,
                 results=results,
+                speakers=speakers,
             )
             self._publish(job_id, "done", updated or {"id": job_id, "status": "done"})
         except Exception as exc:

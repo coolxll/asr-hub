@@ -16,6 +16,9 @@ services:
       - ASR_HUB_ENABLE_UI=${ASR_HUB_ENABLE_UI:-true}
       - ASR_HUB_LOCAL_SENSEVOICE__MODEL_DIR=/root/.cache/sensevoice-onnx
       - ASR_HUB_LOCAL_WHISPER__MODEL=${ASR_HUB_WHISPER_MODEL:-small}
+      - ASR_HUB_DIARIZATION__ENABLED=${ASR_HUB_DIARIZATION_ENABLED:-true}
+      - ASR_HUB_DIARIZATION__MODEL_DIR=/root/.cache/diarization-onnx
+      - ASR_HUB_DIARIZATION__NUM_THREADS=${OMP_NUM_THREADS:-4}
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
       - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
       - MODELSCOPE_CACHE=/root/.cache/modelscope
@@ -26,3 +29,4 @@ services:
       - ./data/modelscope:/root/.cache/modelscope
       - ./data/huggingface:/root/.cache/huggingface
       - ./data/sensevoice-onnx:/root/.cache/sensevoice-onnx
+      - ./data/diarization-onnx:/root/.cache/diarization-onnx

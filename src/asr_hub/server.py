@@ -30,13 +30,24 @@ from pydantic import BaseModel
 from asr_hub import __version__
 from asr_hub.audio import AudioConversionError, normalize_audio
 from asr_hub.config import AppConfig, ConfigManager
+from asr_hub.diarization import (
+    BaseDiarizer,
+    BaseSpeakerEmbedder,
+    DiarizedSegment,
+    SherpaOnnxDiarizer,
+    SherpaOnnxSpeakerEmbedder,
+    SpeakerSessionStore,
+    resolve_diarization_model_dir,
+    slice_pcm,
+    summarize_speakers,
+)
 from asr_hub.exporter import EXPORT_MIME_TYPES, export_transcript
 from asr_hub.glossary import apply_glossary_replacements, parse_glossary
 from asr_hub.history import HistoryStore
 from asr_hub.jobs import JobManager, call_refiner
 from asr_hub.llm.refiner import LLM_PRESETS, LLMRefiner
 from asr_hub.providers.base import ASRResult
-from asr_hub.providers.registry import ProviderRegistry
+from asr_hub.providers.registry import LocalOnlyError, ProviderRegistry, _join_chunk_texts
 from asr_hub.tts.registry import TTSRegistry
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -87,13 +98,27 @@ def create_app(
     history_store: HistoryStore | None = None,
     job_manager: JobManager | None = None,
     tts_registry: TTSRegistry | None = None,
+    diarizer: BaseDiarizer | None = None,
+    embedder: BaseSpeakerEmbedder | None = None,
+    session_store: SpeakerSessionStore | None = None,
 ) -> FastAPI:
     cfg_mgr = config_manager or ConfigManager()
     prov_reg = registry or ProviderRegistry(cfg_mgr.config)
     tts_reg = tts_registry or TTSRegistry(cfg_mgr.config)
     llm_refiner = refiner or LLMRefiner(cfg_mgr.config.llm)
     hist_store = history_store or HistoryStore(cfg_mgr.config.resolved_db_path(cfg_mgr.config_path))
-    jobs_mgr = job_manager or JobManager(cfg_mgr, prov_reg, llm_refiner, hist_store)
+    diar_engine: BaseDiarizer = diarizer or SherpaOnnxDiarizer(cfg_mgr.config.diarization)
+    spk_embedder: BaseSpeakerEmbedder = embedder or SherpaOnnxSpeakerEmbedder(cfg_mgr.config.diarization)
+    spk_sessions: SpeakerSessionStore = session_store or SpeakerSessionStore(cfg_mgr.config.diarization)
+    jobs_mgr = job_manager or JobManager(
+        cfg_mgr,
+        prov_reg,
+        llm_refiner,
+        hist_store,
+        diarizer=diar_engine,
+        embedder=spk_embedder,
+        session_store=spk_sessions,
+    )
 
     app = FastAPI(
         title="asr-hub",
@@ -113,6 +138,139 @@ def create_app(
     app.state.refiner = llm_refiner
     app.state.history_store = hist_store
     app.state.job_manager = jobs_mgr
+    app.state.diarizer = diar_engine
+    app.state.embedder = spk_embedder
+    app.state.session_store = spk_sessions
+
+    def _diarization_capabilities() -> dict[str, Any]:
+        diar_cfg = cfg_mgr.config.diarization
+        diar_ok, diar_reason = diar_engine.is_available()
+        emb_ok, emb_reason = spk_embedder.is_available()
+        enabled = bool(diar_cfg.enabled)
+        available = bool(enabled and diar_ok)
+        online_supported = bool(enabled and diar_cfg.online_enabled and emb_ok)
+        reason: str | None = None
+        if not enabled:
+            reason = "Diarization is disabled in config (set ASR_HUB_DIARIZATION__ENABLED=true)."
+        elif not diar_ok:
+            reason = diar_reason
+        elif diar_cfg.online_enabled and not emb_ok:
+            reason = emb_reason
+        return {
+            "engine": diar_cfg.engine,
+            "enabled": enabled,
+            "available": available,
+            "online_supported": online_supported,
+            "reason": reason,
+            "model_dir": str(resolve_diarization_model_dir(diar_cfg)),
+            "active_sessions": spk_sessions.active_session_count(),
+        }
+
+    async def _transcribe_with_online_diarization(
+        pcm: bytes,
+        duration_s: float,
+        *,
+        provider_name: str,
+        local_only: bool,
+        session_id: str | None,
+        track: str,
+        num_speakers: int | None,
+        max_speakers: int | None,
+    ) -> tuple[str, str, int, list[dict[str, Any]], list[dict[str, str]]]:
+        diar_cfg = cfg_mgr.config.diarization
+        if not diar_cfg.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="Speaker diarization is disabled. Enable it via ASR_HUB_DIARIZATION__ENABLED=true.",
+            )
+        emb_ok, emb_reason = spk_embedder.is_available()
+        diar_ok, diar_reason = diar_engine.is_available()
+        if not emb_ok and not diar_ok:
+            raise HTTPException(
+                status_code=503,
+                detail=emb_reason
+                or diar_reason
+                or "Speaker diarization is unavailable. Install 'asr-hub[diarize]' and download models.",
+            )
+
+        effective_max = max_speakers or num_speakers
+        turns = await asyncio.to_thread(
+            spk_sessions.identify_chunk,
+            pcm,
+            session_id=session_id,
+            track=track or "default",
+            sample_rate=16000,
+            embedder=spk_embedder,
+            diarizer=diar_engine if diar_ok else None,
+            max_speakers=effective_max,
+        )
+        if not turns:
+            res, attempts = await prov_reg.transcribe_single(
+                pcm,
+                provider_name=provider_name,
+                local_only=local_only,
+            )
+            seg = DiarizedSegment(
+                index=0,
+                start_s=0.0,
+                end_s=round(duration_s, 3),
+                speaker_id="SPEAKER_01",
+                text=res.text,
+                provider=res.provider,
+                speaker_confidence="low",
+            ).to_dict()
+            return res.text, res.provider, res.latency_ms, [seg], attempts
+
+        if len(turns) == 1:
+            turn = turns[0]
+            res, attempts = await prov_reg.transcribe_single(
+                pcm,
+                provider_name=provider_name,
+                local_only=local_only,
+            )
+            seg = DiarizedSegment(
+                index=0,
+                start_s=turn.start_s,
+                end_s=turn.end_s,
+                speaker_id=turn.speaker_id,
+                speaker_name=turn.speaker_name,
+                speaker_confidence=turn.confidence,
+                text=res.text,
+                provider=res.provider,
+            ).to_dict()
+            return res.text, res.provider, res.latency_ms, [seg], attempts
+
+        # Intra-chunk multi-speaker split
+        segments: list[dict[str, Any]] = []
+        all_attempts: list[dict[str, str]] = []
+        total_latency_ms = 0
+        primary_provider = provider_name
+        for idx, turn in enumerate(turns):
+            sub_pcm = slice_pcm(pcm, turn.start_s, turn.end_s, sample_rate=16000)
+            if not sub_pcm:
+                continue
+            res, attempts = await prov_reg.transcribe_single(
+                sub_pcm,
+                provider_name=provider_name,
+                local_only=local_only,
+            )
+            all_attempts.extend(attempts)
+            total_latency_ms += res.latency_ms
+            primary_provider = res.provider
+            segments.append(
+                DiarizedSegment(
+                    index=idx,
+                    start_s=turn.start_s,
+                    end_s=turn.end_s,
+                    speaker_id=turn.speaker_id,
+                    speaker_name=turn.speaker_name,
+                    speaker_confidence=turn.confidence,
+                    text=res.text.strip(),
+                    provider=res.provider,
+                ).to_dict()
+            )
+        combined_text = _join_chunk_texts([str(s["text"]) for s in segments])
+        return combined_text, primary_provider, total_latency_ms, segments, all_attempts
 
     def _require_asr() -> None:
         if not cfg_mgr.config.enable_asr:
@@ -141,6 +299,7 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        diar = _diarization_capabilities()
         return {
             "status": "ok",
             "version": __version__,
@@ -151,7 +310,21 @@ def create_app(
             "llm_configured": llm_refiner.is_configured(),
             "enabled_providers": cfg_mgr.config.enabled_providers,
             "enabled_tts_providers": cfg_mgr.config.tts.enabled_providers,
+            "diarization_enabled": diar["enabled"],
+            "diarization_available": diar["available"],
+            "diarization_engine": diar["engine"],
+            "diarization_online_supported": diar["online_supported"],
+            "voiceprint_profiles_count": 0,
         }
+
+    @app.get("/api/diarization/status")
+    async def diarization_status() -> dict[str, Any]:
+        return _diarization_capabilities()
+
+    @app.delete("/api/diarization/sessions/{session_id}")
+    async def delete_diarization_session(session_id: str) -> dict[str, Any]:
+        removed = spk_sessions.delete_session(session_id)
+        return {"ok": True, "removed": removed}
 
     @app.get("/api/providers", dependencies=[Depends(_require_asr)])
     async def list_providers() -> dict[str, Any]:
@@ -177,6 +350,11 @@ def create_app(
         prov_reg.sync_config(updated)
         tts_reg.sync_config(updated)
         llm_refiner.config = updated.llm
+        if hasattr(diar_engine, "config"):
+            diar_engine.config = updated.diarization  # type: ignore[attr-defined]
+        if hasattr(spk_embedder, "config"):
+            spk_embedder.config = updated.diarization  # type: ignore[attr-defined]
+        spk_sessions.config = updated.diarization
         return cfg_mgr.get_public()
 
     @app.post("/api/transcribe", dependencies=[Depends(_require_asr)])
@@ -186,6 +364,12 @@ def create_app(
         providers: str | None = Form(None),
         llm_mode: str = Form("none"),
         llm_prompt: str | None = Form(None),
+        diarize: bool = Form(False),
+        session_id: str | None = Form(None),
+        track: str = Form("default"),
+        local_only: bool = Form(False),
+        num_speakers: int | None = Form(None),
+        max_speakers: int | None = Form(None),
     ) -> dict[str, Any]:
         pcm, duration_s, file_sha256, file_size = await _read_and_normalize(file)
         glossary_terms = parse_glossary(cfg_mgr.config.glossary).prompt_terms or None
@@ -196,7 +380,10 @@ def create_app(
             names = [p.strip() for p in providers.split(",") if p.strip()]
             if not names:
                 raise HTTPException(status_code=400, detail="providers parameter is empty.")
-            results = await prov_reg.transcribe_many(pcm, names)
+            try:
+                results = await prov_reg.transcribe_many(pcm, names, local_only=local_only)
+            except LocalOnlyError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
             primary = next((r for r in results if r.get("ok") and r.get("text")), None)
             primary_text = primary["text"] if primary else ""
             refined_text = None
@@ -244,14 +431,48 @@ def create_app(
                 "llm": llm_meta,
             }
 
-        # Single / auto-fallback mode
+        # Single / auto-fallback mode (with optional online diarization)
         selected = provider or cfg_mgr.config.default_provider or "auto"
-        try:
-            res, attempts = await prov_reg.transcribe_single(pcm, provider_name=selected)
-        except KeyError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        diarized_segments: list[dict[str, Any]] | None = None
+        if diarize:
+            try:
+                raw_text, actual_provider, latency_ms, diarized_segments, attempts = (
+                    await _transcribe_with_online_diarization(
+                        pcm,
+                        duration_s,
+                        provider_name=selected,
+                        local_only=local_only,
+                        session_id=session_id,
+                        track=track,
+                        num_speakers=num_speakers,
+                        max_speakers=max_speakers,
+                    )
+                )
+            except LocalOnlyError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            res = ASRResult(
+                text=raw_text,
+                provider=actual_provider,
+                latency_ms=latency_ms,
+                extra={"segments": diarized_segments, "chunks": len(diarized_segments)},
+            )
+        else:
+            try:
+                res, attempts = await prov_reg.transcribe_single(
+                    pcm,
+                    provider_name=selected,
+                    local_only=local_only,
+                )
+            except LocalOnlyError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         refined_text = None
         llm_meta = None
@@ -271,13 +492,14 @@ def create_app(
 
         segments = list(res.extra.get("segments") or [])
         chunks_count = int(res.extra.get("chunks") or 1)
+        speakers_summary = summarize_speakers(segments) if diarize else []
         saved = hist_store.create_job(
             filename=filename,
             file_sha256=file_sha256,
             file_size=file_size,
             duration_seconds=round(duration_s, 3),
             provider=res.provider,
-            mode="single",
+            mode="diarize" if diarize else "single",
             status="done",
             chunks_total=chunks_count,
             chunks_done=chunks_count,
@@ -287,11 +509,14 @@ def create_app(
             llm_mode=llm_mode or "none",
             llm_model=(llm_meta or {}).get("model", "") if isinstance(llm_meta, dict) else "",
             segments=segments,
+            speakers=speakers_summary,
+            diarize=diarize,
+            local_only=local_only,
         )
 
         payload: dict[str, Any] = {
             "job_id": saved["id"],
-            "mode": "single",
+            "mode": "diarize" if diarize else "single",
             "provider": res.provider,
             "duration_seconds": round(duration_s, 3),
             "latency_ms": res.latency_ms,
@@ -301,7 +526,12 @@ def create_app(
             "fallback_attempts": attempts,
             "llm": llm_meta,
         }
-        if res.extra.get("chunks"):
+        if diarize:
+            payload["diarized"] = True
+            payload["speaker_id"] = segments[0]["speaker_id"] if segments else None
+            payload["segments"] = segments
+            payload["speakers"] = speakers_summary
+        elif res.extra.get("chunks"):
             payload["chunks"] = res.extra["chunks"]
             payload["segments"] = segments
         return payload
@@ -315,6 +545,12 @@ def create_app(
         response_format: str = Form("json"),
         llm_mode: str = Form("none"),
         llm_prompt: str | None = Form(None),
+        diarize: bool = Form(False),
+        session_id: str | None = Form(None),
+        track: str = Form("default"),
+        local_only: bool = Form(False),
+        num_speakers: int | None = Form(None),
+        max_speakers: int | None = Form(None),
     ) -> Any:
         pcm, duration_s, _sha, _size = await _read_and_normalize(file)
         glossary_terms = parse_glossary(cfg_mgr.config.glossary).prompt_terms or None
@@ -323,12 +559,45 @@ def create_app(
         known = {p["name"] for p in prov_reg.list_info()}
         selected = model if model in known or model == "auto" else "auto"
 
-        try:
-            res, _ = await prov_reg.transcribe_single(pcm, provider_name=selected)
-        except KeyError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if diarize:
+            try:
+                raw_text, actual_provider, latency_ms, diar_segments, _ = (
+                    await _transcribe_with_online_diarization(
+                        pcm,
+                        duration_s,
+                        provider_name=selected,
+                        local_only=local_only,
+                        session_id=session_id,
+                        track=track,
+                        num_speakers=num_speakers,
+                        max_speakers=max_speakers,
+                    )
+                )
+            except LocalOnlyError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            res = ASRResult(
+                text=raw_text,
+                provider=actual_provider,
+                latency_ms=latency_ms,
+                extra={"segments": diar_segments, "chunks": len(diar_segments)},
+            )
+        else:
+            try:
+                res, _ = await prov_reg.transcribe_single(
+                    pcm,
+                    provider_name=selected,
+                    local_only=local_only,
+                )
+            except LocalOnlyError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         final_text = res.text
         refined_text = None
@@ -358,12 +627,15 @@ def create_app(
                     "text": final_text,
                 }
             ]
-            openai_segments = [
-                {
-                    "id": int(s.get("index", idx)),
+            openai_segments = []
+            for idx, s in enumerate(raw_segs):
+                start_val = round(float(s.get("start_s", s.get("start", 0.0))), 3)
+                end_val = round(float(s.get("end_s", s.get("end", duration_s))), 3)
+                seg_item: dict[str, Any] = {
+                    "id": int(s.get("id", s.get("index", idx))),
                     "seek": 0,
-                    "start": float(s.get("start_s", s.get("start", 0.0))),
-                    "end": float(s.get("end_s", s.get("end", duration_s))),
+                    "start": start_val,
+                    "end": end_val,
                     "text": str(s.get("text", "")),
                     "tokens": [],
                     "temperature": 0.0,
@@ -371,8 +643,21 @@ def create_app(
                     "compression_ratio": 1.0,
                     "no_speech_prob": 0.0,
                 }
-                for idx, s in enumerate(raw_segs)
-            ]
+                if diarize:
+                    seg_item.update(
+                        {
+                            "index": int(s.get("index", idx)),
+                            "start_s": start_val,
+                            "end_s": end_val,
+                            "start_ms": int(s.get("start_ms", round(start_val * 1000))),
+                            "end_ms": int(s.get("end_ms", round(end_val * 1000))),
+                            "speaker_id": s.get("speaker_id"),
+                            "speaker_name": s.get("speaker_name"),
+                            "speaker_confidence": s.get("speaker_confidence", "high"),
+                            "provider": s.get("provider", res.provider),
+                        }
+                    )
+                openai_segments.append(seg_item)
             verbose_payload: dict[str, Any] = {
                 "task": "transcribe",
                 "language": language or "zh",
@@ -384,6 +669,11 @@ def create_app(
                 "raw_text": res.text,
                 "refined_text": refined_text,
             }
+            if diarize:
+                verbose_payload["diarized"] = True
+                verbose_payload["speaker_id"] = (
+                    openai_segments[0].get("speaker_id") if openai_segments else None
+                )
             if res.extra.get("chunks"):
                 verbose_payload["chunks"] = res.extra.get("chunks", len(openai_segments))
             return JSONResponse(verbose_payload)
@@ -880,6 +1170,13 @@ def create_app(
         llm_mode: str = Form("none"),
         llm_prompt: str | None = Form(None),
         force: bool = Form(False),
+        diarize: bool = Form(False),
+        session_id: str | None = Form(None),
+        track: str = Form("default"),
+        local_only: bool = Form(False),
+        num_speakers: int | None = Form(None),
+        min_speakers: int | None = Form(None),
+        max_speakers: int | None = Form(None),
     ) -> JSONResponse:
         raw = await _read_upload_bytes(file)
         result = jobs_mgr.submit_job(
@@ -890,6 +1187,13 @@ def create_app(
             llm_mode=llm_mode,
             llm_prompt=llm_prompt,
             force=force,
+            diarize=diarize,
+            session_id=session_id,
+            track=track,
+            local_only=local_only,
+            num_speakers=num_speakers,
+            min_speakers=min_speakers,
+            max_speakers=max_speakers,
         )
         status_code = 200 if result.get("cached") else 202
         return JSONResponse(content=result, status_code=status_code)
