@@ -211,7 +211,8 @@ class TTSRegistry:
             prov = self.get(target)
             ok, reason = prov.is_available()
             if not ok:
-                raise RuntimeError(reason or f"TTS provider '{target}' is unavailable.")
+                detail = f": {reason}" if reason else "."
+                raise RuntimeError(f"TTS provider '{target}' is unavailable{detail}")
             resolved_voice = self.resolve_voice(voice, prov.name)
             res = await prov.synthesize(
                 cleaned,

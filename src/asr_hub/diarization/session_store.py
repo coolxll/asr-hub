@@ -53,7 +53,7 @@ class SpeakerState:
         alpha = max(0.15, min(0.35, 1.0 / self.count))
         blended = [
             (1.0 - alpha) * c + alpha * e
-            for c, e in zip(self.centroid, normed)
+            for c, e in zip(self.centroid, normed, strict=True)
         ]
         self.centroid = l2_normalize(blended)
         self.last_seen = now

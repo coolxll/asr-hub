@@ -63,7 +63,7 @@ class _FakeTTSProvider(BaseTTSProvider):
         if self._fail:
             raise RuntimeError(f"{self.name} synthesis boom")
         chosen = voice or self._voices[0].id
-        payload = f"FAKE:{self.name}:{chosen}:{speed:.2f}:{text}".encode("utf-8")
+        payload = f"FAKE:{self.name}:{chosen}:{speed:.2f}:{text}".encode()
         return TTSResult(
             audio_bytes=payload,
             media_type=MEDIA_TYPES[response_format],

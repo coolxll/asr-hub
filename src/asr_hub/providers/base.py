@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
-import queue
-import threading
 from typing import Any
 
 

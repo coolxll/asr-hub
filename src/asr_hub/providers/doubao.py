@@ -51,7 +51,7 @@ _PHONE_KEYS = ("brand", "model", "os", "api", "build", "resolution", "dpi")
 
 
 def _phone() -> dict[str, str]:
-    return dict(zip(_PHONE_KEYS, secrets.choice(_PHONES)))
+    return dict(zip(_PHONE_KEYS, secrets.choice(_PHONES), strict=True))
 
 
 def _ua(phone: dict[str, str]) -> str:

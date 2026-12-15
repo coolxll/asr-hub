@@ -41,7 +41,7 @@ class _QwenAuth:
         self.ut = base64.b64encode(packed).decode("ascii")
         self.chid = f"{uuid.uuid4()}_1"
         self.reqt = str(now_ms())
-        key = f"{self.ut}{VE}{self.chid}{self.reqt}".encode("utf-8")
+        key = f"{self.ut}{VE}{self.chid}{self.reqt}".encode()
         self.sign = "4ea4" + hmac.new(HMAC_KEY, key, hashlib.sha1).hexdigest()
 
     def query(self) -> str:

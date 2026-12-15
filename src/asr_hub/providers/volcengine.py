@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import gzip
 import json
 import queue
@@ -12,6 +11,7 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from asr_hub.config import VolcengineASRConfig

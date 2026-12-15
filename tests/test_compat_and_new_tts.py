@@ -24,15 +24,14 @@ from asr_hub.config import (
 )
 from asr_hub.providers.openai_compat import OpenAICompatASRProvider
 from asr_hub.tts.kokoro import (
-    KOKORO_PRESET_VOICES,
-    LocalKokoroTTSProvider,
     _VOICE_PREFIX_LANG,
     _VOICE_PREFIX_META,
+    KOKORO_PRESET_VOICES,
+    LocalKokoroTTSProvider,
     _infer_lang,
 )
 from asr_hub.tts.minimax import MINIMAX_TTS_VOICES, MiniMaxTTSProvider
 from asr_hub.tts.volcengine import VOLCENGINE_TTS_VOICES, VolcengineTTSProvider
-
 
 # ---------------------------------------------------------------------------
 # OpenAICompatASRProvider tests

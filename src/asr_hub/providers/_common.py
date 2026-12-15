@@ -302,22 +302,22 @@ class AES:
         self.round_keys = [sum(words[4 * r : 4 * r + 4], []) for r in range(self.nr + 1)]
 
     def encrypt_block(self, block: bytes) -> bytes:
-        s = bytearray(a ^ b for a, b in zip(block, self.round_keys[0]))
+        s = bytearray(a ^ b for a, b in zip(block, self.round_keys[0], strict=True))
         for r in range(1, self.nr):
             s = _shift_rows(bytearray(_SBOX[b] for b in s))
             s = _mix_columns(s)
-            s = bytearray(a ^ b for a, b in zip(s, self.round_keys[r]))
+            s = bytearray(a ^ b for a, b in zip(s, self.round_keys[r], strict=True))
         s = _shift_rows(bytearray(_SBOX[b] for b in s))
-        return bytes(a ^ b for a, b in zip(s, self.round_keys[self.nr]))
+        return bytes(a ^ b for a, b in zip(s, self.round_keys[self.nr], strict=True))
 
     def decrypt_block(self, block: bytes) -> bytes:
-        s = bytearray(a ^ b for a, b in zip(block, self.round_keys[self.nr]))
+        s = bytearray(a ^ b for a, b in zip(block, self.round_keys[self.nr], strict=True))
         for r in range(self.nr - 1, 0, -1):
             s = _shift_rows(bytearray(_INV_SBOX[b] for b in s), inverse=True)
-            s = bytearray(a ^ b for a, b in zip(s, self.round_keys[r]))
+            s = bytearray(a ^ b for a, b in zip(s, self.round_keys[r], strict=True))
             s = _mix_columns(s, inverse=True)
         s = _shift_rows(bytearray(_INV_SBOX[b] for b in s), inverse=True)
-        return bytes(a ^ b for a, b in zip(s, self.round_keys[0]))
+        return bytes(a ^ b for a, b in zip(s, self.round_keys[0], strict=True))
 
 
 def pkcs7_pad(data: bytes) -> bytes:
@@ -354,7 +354,7 @@ def aes_cbc_encrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
     prev = iv
     out = bytearray()
     for i in range(0, len(padded), 16):
-        block = bytes(a ^ b for a, b in zip(padded[i : i + 16], prev))
+        block = bytes(a ^ b for a, b in zip(padded[i : i + 16], prev, strict=True))
         prev = cipher.encrypt_block(block)
         out += prev
     return bytes(out)

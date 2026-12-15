@@ -148,7 +148,7 @@ def split_pcm_on_silence(
                 best_i = 0
                 best_score = float("inf")
                 n_rms = len(rms)
-                for i, energy in enumerate(rms):
+                for i in range(n_rms):
                     # Mild 3-frame smoothing to prefer true pauses over single-frame dips
                     lo = max(0, i - 1)
                     hi = min(n_rms, i + 2)
